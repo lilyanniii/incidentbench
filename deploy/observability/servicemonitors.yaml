@@ -1,0 +1,26 @@
+# One ServiceMonitor per service: each scrapes /metrics on the Service port named "http".
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: sim-service
+  namespace: harness
+spec:
+  selector:
+    matchLabels: { app: sim-service }
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: downstream
+  namespace: harness
+spec:
+  selector:
+    matchLabels: { app: downstream }
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s

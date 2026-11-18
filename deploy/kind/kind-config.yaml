@@ -1,0 +1,12 @@
+# Single-node kind cluster. NodePorts are mapped to localhost so Grafana,
+# Prometheus and Alertmanager can be reached without kubectl port-forward
+# (port-forwards drop under load and when pods are killed by chaos).
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: sre-agent
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - { containerPort: 30300, hostPort: 3000 }  # Grafana
+      - { containerPort: 30090, hostPort: 9090 }  # Prometheus
+      - { containerPort: 30093, hostPort: 9093 }  # Alertmanager
