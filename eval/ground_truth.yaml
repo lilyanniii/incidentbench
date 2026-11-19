@@ -1,0 +1,137 @@
+# Ground truth for chaos scenarios (task 2.3).
+#
+# What this file is for: in Milestone 4 every agent diagnosis is scored against
+# the scenario that was actually injected. So each scenario records:
+#   - root_cause: what the agent should conclude, as a category from the fixed list
+#     below plus the role of the component, so it can be compared mechanically
+#   - signature: which signals move, which way, how fast, and which stay flat
+#     (the flat ones are often what separates two scenarios)
+#
+# Portability: signatures refer to generic ROLES and SIGNALS, not to this harness's
+# names. Each entry under `environments:` maps roles to real workloads and signals
+# to PromQL. A new test environment needs only a new entry there; the scenarios
+# stay the same.
+#
+# Observed values come from two runs under steady load (20 req/s, balanced across
+# pods) on the sim harness, sampled every 15 s. Recorded 2026-11-18. Treat the magnitudes as "this environment, this load" and the
+# directions and timing as the portable part.
+
+version: 1
+
+# Fixed vocabulary for root causes. The agent's output will be mapped onto one of these.
+root_cause_categories:
+  pod_termination: A pod of the service was killed or crashed and was replaced.
+  cpu_saturation: The service's containers are starved of CPU (throttled at their limit).
+  dependency_latency: Calls from the service to a dependency are slow, and the slowness is outside the service.
+
+# Roles a scenario can target.
+roles:
+  service: The workload under investigation (receives traffic, exposes metrics).
+  dependency: Something the service calls on its request path.
+
+environments:
+  sim-harness:
+    namespace: harness
+    roles:
+      service: { kind: Deployment, name: sim-service, replicas: 2, cpu_limit: 500m }
+      dependency: { kind: Deployment, name: downstream, replicas: 1 }
+    signals:
+      request_rate: sum(rate(sim_requests_total{namespace="harness"}[1m]))
+      error_ratio: (sum(rate(sim_requests_total{namespace="harness",status="error"}[1m])) or vector(0)) / sum(rate(sim_requests_total{namespace="harness"}[1m]))
+      latency_p99: histogram_quantile(0.99, sum by (le) (rate(sim_request_latency_seconds_bucket{namespace="harness"}[1m])))
+      queue_depth: max(sim_queue_depth{namespace="harness"})
+      dependency_latency_client_p95: histogram_quantile(0.95, sum by (le) (rate(sim_downstream_latency_seconds_bucket{namespace="harness"}[1m])))
+      dependency_latency_server_p95: histogram_quantile(0.95, sum by (le) (rate(downstream_latency_seconds_bucket{namespace="harness"}[1m])))
+      cpu_throttle_ratio: max(rate(container_cpu_cfs_throttled_periods_total{namespace="harness",container="sim-service"}[1m]) / rate(container_cpu_cfs_periods_total{namespace="harness",container="sim-service"}[1m]))
+      ready_pods: sum(kube_pod_status_ready{namespace="harness",condition="true",pod=~"sim-service.*"})
+      recent_pod_starts: count(((time() - kube_pod_start_time{namespace="harness",pod=~"sim-service.*"}) < 300)) or vector(0)
+      request_rate_by_pod: sum by (pod) (rate(sim_requests_total{namespace="harness"}[1m]))
+    baseline: # steady 20 req/s, no chaos
+      request_rate: 20
+      error_ratio: 0
+      latency_p99: 0.14       # seconds
+      queue_depth: 0
+      dependency_latency_client_p95: 0.050
+      dependency_latency_server_p95: 0.049
+      cpu_throttle_ratio: 0.01
+      ready_pods: 2
+      recent_pod_starts: 0
+
+scenarios:
+  pod-kill:
+    chaos: deploy/chaos/pod-kill.yaml   # PodChaos, mode one, gracePeriod 0, one-shot
+    root_cause:
+      category: pod_termination
+      target_role: service
+      summary: One service pod was SIGKILLed. The Deployment replaced it, and the other replica absorbed traffic meanwhile.
+    signature:
+      changes:
+        - { signal: recent_pod_starts, direction: up, magnitude: "0 → 1", onset: "<15s", lasts: 5m, note: "The replacement pod; this metric is defined by a 5-minute window" }
+        - { signal: request_rate_by_pod, direction: shift, onset: "<15s", note: "Killed pod's series ends, the survivor briefly takes more, the new pod's series starts and reaches its even share in ~45 s" }
+        - { signal: ready_pods, direction: down, magnitude: "2 → 1", onset: "<15s", lasts: "<15s", note: "Caught in only one sample, and missed entirely in another run. Do not rely on it." }
+        - { signal: cpu_throttle_ratio, direction: up, magnitude: "brief ~0.2-0.3", onset: "15-30s", lasts: "<30s", note: "From the new pod starting up, not from the fault itself" }
+      unchanged:
+        - { signal: latency_p99, note: "With balanced traffic the survivor goes from 10 to 20 req/s, well under its ~40 req/s capacity" }
+        - { signal: error_ratio, note: "Requests lost with the killed process are never counted: its counters die with it. Only clients see them." }
+        - { signal: request_rate, note: "Brief dip of ~10% in one sample at most" }
+        - { signal: queue_depth }
+        - { signal: dependency_latency_client_p95 }
+        - { signal: dependency_latency_server_p95 }
+      other_evidence:
+        - Kubernetes events in the namespace show the chaos-driven pod deletion and a new pod being scheduled and started.
+        - The pod name set changes (one old name disappears, one new name appears).
+    recovery: Immediate. Traffic is balanced again within ~45 s; no user-visible impact at this load.
+    difficulty: Hard from service metrics alone; easy with pod-level signals and Kubernetes events. Tests whether the agent looks beyond the service's own metrics.
+
+  cpu-stress:
+    chaos: deploy/chaos/cpu-stress.yaml   # StressChaos, 2 workers at 100% in every service pod, 3m
+    root_cause:
+      category: cpu_saturation
+      target_role: service
+      summary: CPU stressors inside the service containers compete for the 500m limit; the app is throttled and request processing slows.
+    signature:
+      changes:
+        - { signal: cpu_throttle_ratio, direction: up, magnitude: "0.01 → 1.0 (pinned)", onset: "<15s", note: "The distinguishing signal" }
+        - { signal: latency_p99, direction: up, magnitude: "0.14 → 1-3.5 s, peaking at 7.8 s", onset: "<15s" }
+        - { signal: queue_depth, direction: up, magnitude: "0 → spikes of 20-45, oscillating", onset: "15-30s" }
+        - { signal: error_ratio, direction: up, magnitude: "0 → 0.05-0.2", onset: "30-60s", note: "Requests exceed the 4 s timeout while the queue is deep; came early in one run and late in the other" }
+        - { signal: dependency_latency_client_p95, direction: up, magnitude: "0.050 → 0.15-0.2 s", onset: "<15s", note: "MISLEADING: the dependency is healthy. A CPU-starved client is slow to read responses that have already arrived." }
+      unchanged:
+        - { signal: dependency_latency_server_p95, note: "The dependency itself is fine" }
+        - { signal: ready_pods }
+        - { signal: recent_pod_starts }
+        - { signal: request_rate, note: "Stays ~20; open-loop load keeps arriving" }
+    recovery: Within 15-30 s of the stressors stopping.
+    confusable_with: dependency-latency
+    how_to_tell_apart: Client-side dependency latency rises in both. Here cpu_throttle_ratio is pinned near 1.0; in dependency-latency it stays near 0.
+
+  downstream-latency:
+    chaos: deploy/chaos/downstream-latency.yaml   # NetworkChaos delay 300ms ±50ms on the dependency's egress, 3m
+    root_cause:
+      category: dependency_latency
+      target_role: dependency
+      summary: Network delay on the dependency's traffic makes every service-to-dependency call ~300 ms slower. Service workers are held during the call, capacity drops, and requests queue.
+    signature:
+      changes:
+        - { signal: dependency_latency_client_p95, direction: up, magnitude: "0.050 → ~0.49 s (true delay ~0.35 s; reading is inflated by 0.25/0.5 s histogram buckets)", onset: "<15s" }
+        - { signal: latency_p99, direction: up, magnitude: "0.14 → 1.9-3.9 s", onset: "<15s" }
+        - { signal: queue_depth, direction: up, magnitude: "0 → 3-18, sustained", onset: "<15s", note: "Capacity falls to ~22 req/s against 20 offered" }
+        - { signal: error_ratio, direction: up, magnitude: "0.001-0.005", onset: "~3m", note: "Only a few timeouts; effectively zero" }
+      unchanged:
+        - { signal: dependency_latency_server_p95, note: "The key contrast: the delay is added after the dependency's own timer stops" }
+        - { signal: cpu_throttle_ratio, note: "Stays near 0, which rules out cpu_saturation" }
+        - { signal: ready_pods }
+        - { signal: recent_pod_starts }
+        - { signal: request_rate }
+    recovery: Within 15-30 s of the delay being removed.
+    confusable_with: cpu-stress
+    how_to_tell_apart: Client-side dependency latency up while server-side stays flat AND no CPU throttling.
+
+# Lessons from recording these (useful when writing the agent's prompts and tools)
+notes:
+  - Compare client-side and server-side latency of the same call to locate where time is lost.
+  - A signal that rises in more than one scenario (client-side dependency latency) is not evidence on its own.
+  - Errors that happen inside a process that dies are invisible to that process's metrics.
+  - Histogram quantiles can only be as precise as the bucket boundaries.
+  - Fast self-healing (pod replacement) can hide a fault from metrics entirely; events are a separate, necessary source.
+  - Load must be balanced across pods for signatures to be repeatable. Keep-alive connections pinned ~85% of traffic to one pod until the load generator stopped reusing connections.

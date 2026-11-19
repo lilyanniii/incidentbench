@@ -438,7 +438,7 @@
       "id": 11,
       "type": "timeseries",
       "title": "Ready pods",
-      "description": "pod-kill replaces a pod with a new name, so the restart counter doesn't move. A dip here does.",
+      "description": "Usually stays flat during pod-kill: the replacement pod is created at once and is ready within one scrape interval. See 'Pods started in last 5m' for pod churn.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -532,6 +532,111 @@
           },
           "expr": "sum by (pod) (rate(container_cpu_cfs_throttled_periods_total{namespace=\"harness\",container!=\"\"}[1m])) / clamp_min(sum by (pod) (rate(container_cpu_cfs_periods_total{namespace=\"harness\",container!=\"\"}[1m])), 1e-9)",
           "legendFormat": "throttled ratio {{pod}}"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "row",
+      "title": "Pod churn",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 35,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Pods started in last 5m",
+      "description": "Pods younger than 5 minutes. A pod replaced by pod-kill shows up here for 5 minutes.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "count by (deployment) (label_replace((time() - kube_pod_start_time{namespace=\"harness\",pod=~\".+-[^-]+-[^-]+\"}) < 300, \"deployment\", \"$1\", \"pod\", \"(.*)-[^-]+-[^-]+\"))",
+          "legendFormat": "{{deployment}}"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Throughput by pod",
+      "description": "When a pod dies, its line ends, the survivor takes the traffic, and a new line starts from zero.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 36,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (pod) (rate(sim_requests_total{namespace=\"harness\"}[1m]))",
+          "legendFormat": "{{pod}}"
         }
       ]
     }

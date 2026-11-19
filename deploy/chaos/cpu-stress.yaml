@@ -1,0 +1,18 @@
+# Scenario: a noisy neighbour process eats CPU inside the sim-service containers.
+# The stressor runs inside the container's cgroup, so it competes with the app for
+# the same 500m CPU limit. Expect throttling and slower model time, not downtime.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: StressChaos
+metadata:
+  name: cpu-stress
+  namespace: harness
+spec:
+  mode: all
+  selector:
+    namespaces: [harness]
+    labelSelectors: { app: sim-service }
+  stressors:
+    cpu:
+      workers: 2
+      load: 100
+  duration: 3m

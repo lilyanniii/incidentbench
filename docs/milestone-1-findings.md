@@ -54,6 +54,10 @@ Each panel's range over the run (from Prometheus range queries):
 
 ## Observations to carry into Milestone 2
 
+- **Correction (found in Milestone 2): traffic was not balanced across pods.** The load generator
+  reused keep-alive connections, and a k8s Service balances per connection, so one pod took
+  ~85% of requests. The "saturation" below was most likely one pod taking most of the burst.
+  The load generator now opens a fresh connection per request.
 - **The bursts already saturate sim-service.** At 80 rps, CPU reaches the 500m limit, CPU is
   throttled up to 80% of the time, the queue grows to 27, and p99 approaches 1 s. Bursts on their
   own look a lot like a mild cpu-stress incident. **Run chaos scenarios under steady load**,

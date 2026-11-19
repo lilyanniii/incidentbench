@@ -8,7 +8,7 @@ To test it, a **simulated inference service** runs as a harness. Failures are
 injected on purpose with chaos experiments, so the true root cause is always
 known. That turns the harness into a labelled evaluation set for the agent.
 
-> Status: Milestone 1 (the stage) is in progress. See [SPEC.md](SPEC.md) for the roadmap.
+> Status: Milestone 2 (the chaos) is in progress. See [SPEC.md](SPEC.md) for the roadmap.
 
 ## Architecture (so far)
 
@@ -56,6 +56,21 @@ make load-logs                              # see what the load generator sees
 make load-stop
 ```
 
+## Break it (chaos scenarios)
+
+`make up` also installs [Chaos Mesh](https://chaos-mesh.org). Start steady load first,
+then inject one scenario at a time:
+
+| Command | What it does | Ends |
+|---|---|---|
+| `make chaos-pod-kill` | SIGKILLs one sim-service pod | One-shot; the Deployment replaces it |
+| `make chaos-cpu-stress` | Runs CPU stressors inside both sim-service containers | After 3 min |
+| `make chaos-downstream-latency` | Adds 300 ms ± 50 ms network delay to downstream's traffic | After 3 min |
+
+`make chaos-status` lists experiments; `make chaos-stop` ends them early.
+Use steady load, not burst: bursts alone push sim-service near its CPU limit and
+blur the signatures (see [docs/milestone-1-findings.md](docs/milestone-1-findings.md)).
+
 Tear down: `make down`. Run `make help` to list all targets.
 
 ## Repo layout
@@ -68,5 +83,5 @@ Tear down: `make down`. Run `make help` to list all targets.
 | `deploy/kind` | kind cluster config |
 | `deploy/k8s` | Harness Deployments, Services, loadgen Job |
 | `deploy/observability` | Helm values, ServiceMonitors, Grafana dashboard |
-| `deploy/chaos` | Chaos Mesh experiments (Milestone 2) |
+| `deploy/chaos` | Chaos Mesh values and the three experiments |
 | `agent`, `dashboard`, `eval`, `config` | Milestones 3 and 4 |

@@ -55,7 +55,11 @@ async def main(args):
     stats: Counter = Counter()
     latencies: list[float] = []
     tasks: set[asyncio.Task] = set()
-    limits = httpx.Limits(max_connections=args.max_inflight)
+    # No keep-alive: a k8s Service balances per TCP *connection*, not per request.
+    # Reused connections stay pinned to whichever pod they first reached, so one pod
+    # took ~85% of traffic and pods started later got almost none. A fresh connection
+    # per request makes the Service spread load evenly (handshake cost in-cluster: <1 ms).
+    limits = httpx.Limits(max_connections=args.max_inflight, max_keepalive_connections=0)
 
     async with httpx.AsyncClient(timeout=args.timeout, limits=limits) as client:
         start = time.monotonic()

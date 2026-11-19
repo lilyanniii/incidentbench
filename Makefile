@@ -1,5 +1,6 @@
 CLUSTER      ?= sre-agent
 KPS_VERSION  ?= 93.3.0
+CHAOS_VERSION ?= 2.8.8
 # Load generator knobs:  make load MODE=burst RPS=20 BURST_RPS=80 DURATION=600
 MODE         ?= steady
 RPS          ?= 20
@@ -11,7 +12,7 @@ HELM    := helm --kube-context kind-$(CLUSTER)
 
 .DEFAULT_GOAL := help
 .PHONY: help check-tools up down cluster-up cluster-down build build-downstream build-sim build-loadgen \
-        observability deploy load load-stop load-logs status
+        observability deploy load load-stop load-logs status chaos-install chaos-stop chaos-status
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
@@ -23,7 +24,7 @@ check-tools: ## Verify required CLIs are installed
 
 # ---------- whole stack ----------
 
-up: check-tools cluster-up observability build deploy ## Create cluster, install monitoring, build + deploy harness
+up: check-tools cluster-up observability chaos-install build deploy ## Create cluster, install monitoring, build + deploy harness
 	@echo ""
 	@echo "Grafana:    http://localhost:3000  (admin / admin) -> dashboard 'Harness overview'"
 	@echo "Prometheus: http://localhost:9090"
@@ -95,6 +96,32 @@ load-stop: ## Stop the load generator
 load-logs: ## Tail load generator output
 	$(KUBECTL) -n harness logs -f job/loadgen
 
-status: ## Show harness and monitoring pods
+# ---------- 2.1 chaos ----------
+# Scenarios are the files in deploy/chaos/ (minus the values file):
+#   make chaos-pod-kill | chaos-cpu-stress | chaos-downstream-latency
+
+chaos-install: ## Install Chaos Mesh
+	helm repo add chaos-mesh https://charts.chaos-mesh.org >/dev/null 2>&1 || true
+	helm repo update chaos-mesh >/dev/null
+	$(HELM) upgrade --install chaos-mesh chaos-mesh/chaos-mesh \
+		--version $(CHAOS_VERSION) --namespace chaos-mesh --create-namespace \
+		-f deploy/chaos/chaos-mesh-values.yaml --wait --timeout 10m
+
+chaos-stop: ## End all running chaos experiments (the system recovers)
+	$(KUBECTL) -n harness delete podchaos,stresschaos,networkchaos --all
+
+chaos-status: ## List chaos experiments and their state
+	$(KUBECTL) -n harness get podchaos,stresschaos,networkchaos
+
+# Explicit targets above take precedence over this pattern rule.
+# Delete first so re-running a scenario starts it again instead of being a no-op.
+chaos-%: ## Run a scenario: chaos-pod-kill, chaos-cpu-stress, chaos-downstream-latency
+	@test -f deploy/chaos/$*.yaml || { echo "no scenario deploy/chaos/$*.yaml"; exit 1; }
+	-@$(KUBECTL) delete -f deploy/chaos/$*.yaml --ignore-not-found >/dev/null
+	$(KUBECTL) apply -f deploy/chaos/$*.yaml
+	@echo "injected '$*' at $$(date -u +%H:%M:%SZ). Watch Grafana; 'make chaos-stop' ends it early."
+
+status: ## Show harness, monitoring and chaos pods
 	$(KUBECTL) get pods -n harness -o wide
 	$(KUBECTL) get pods -n monitoring
+	-$(KUBECTL) get pods -n chaos-mesh
