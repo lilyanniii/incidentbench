@@ -1,0 +1,39 @@
+# Agent config for the simulated inference harness (deploy/k8s).
+# Everything the agent knows about this workload is in this file.
+target:
+  name: sim-harness
+  namespace: harness
+  workloads:
+    - name: sim-service
+      selector: app=sim-service
+      role: service
+    - name: downstream
+      selector: app=downstream
+      role: dependency
+
+prometheus:
+  url: http://localhost:9090          # kind maps the Prometheus NodePort here
+  series_selector: '{namespace="harness"}'
+
+kubernetes:
+  context: kind-sre-agent
+
+logs:
+  max_lines: 200
+
+model:
+  name: claude-opus-5-5
+  effort: high
+  max_steps: 20
+  max_total_tokens: 300000
+
+investigation:
+  lookback_minutes: 15
+  pre_alert_minutes: 10
+
+storage:
+  path: data/incidents.db
+
+server:
+  host: 0.0.0.0
+  port: 8080

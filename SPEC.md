@@ -30,7 +30,8 @@ A **simulated inference service** is the test harness, not the product. Because 
 - Services: **Python / FastAPI**, `prometheus_client`
 - Agent: **Python / FastAPI + Anthropic API** (tool use, structured output)
 - Storage: SQLite or flat files for incidents and runbooks
-- Dashboard: **React** (Vite)
+- Dashboard: one static HTML page served by the agent (no framework)
+- Eval runner: **Go** (client-go)
 - Task runner: `Makefile`
 
 ## Repo layout (suggested)
@@ -43,8 +44,7 @@ A **simulated inference service** is the test harness, not the product. Because 
 /deploy/observability     # Helm values, ServiceMonitors, Grafana dashboards
 /deploy/chaos             # Chaos Mesh experiments
 /agent                    # agent service
-/dashboard                # React UI
-/eval                     # eval runner + reports
+/eval                     # eval runner (Go) + reports
 /config                   # example agent config files
 Makefile, README.md, V2.md
 ```
@@ -87,7 +87,7 @@ Makefile, README.md, V2.md
 | 3.6 | **Runbook drafting**: generate a remediation runbook from the diagnosis (prompt design) | [ME] |
 | 3.7 | Persistence: store incidents, diagnoses, and runbooks (SQLite or files) | [CC] |
 | 3.8 | Triggers: Alertmanager webhook endpoint + a manual `POST /investigate` with a time window. Alert rules for the three failure types | [CC] |
-| 3.9 | **Dashboard** (React): incident feed, incident detail with the evidence trail, runbook view, approve/dismiss button. Read-mostly, "doesn't look broken" polish only | [CC] |
+| 3.9 | **Dashboard** (minimal): one static HTML page served by the agent at `/`. Incident feed, incident detail with the evidence trail, runbook view, approve/dismiss buttons. No React: the target roles are infra/builder SWE, and React is already shown elsewhere | [CC] |
 
 **Done when:** I trigger any of the three chaos scenarios, and within ~2 minutes the dashboard shows a correct diagnosis with evidence.
 
@@ -95,12 +95,13 @@ Makefile, README.md, V2.md
 
 | # | Task | Owner |
 |---|------|-------|
-| 4.1 | **Eval runner harness**: loop over scenarios × N runs: reset, apply load, inject chaos, trigger the agent, collect the diagnosis, clean up | [CC] |
+| 4.1 | **Eval runner** in **Go** (client-go): loop over contestants × scenarios × N runs: reset, apply load, inject chaos (Chaos Mesh CRDs), trigger the contestant, collect the diagnosis, clean up. Handles timeouts, retries and cleanup on failure | [ME] |
+| 4.1b | **Contestant adapter interface**: trigger an investigation, return a diagnosis normalized to the 3.4 schema. Adapters for: this agent, **HolmesGPT** (install + config: [CC]), and a **simple baseline**, e.g. rules over the alert names or one prompt with every metric and no tools ([ME]) | [ME] / [CC] |
 | 4.2 | **Scoring**: decide what "correct" means and score each diagnosis against `ground_truth.yaml` | [ME] |
-| 4.3 | **Eval report**: accuracy per scenario + failure examples, written to `/eval/REPORT.md` | [ME] (CC may generate tables/charts from my results) |
+| 4.3 | **Eval report**: accuracy per contestant × scenario + failure examples, written to `/eval/REPORT.md`. State the limits honestly (3 scenarios, small N) | [ME] (CC may generate tables/charts from my results) |
 | 4.4 | **Generality test**: deploy an unseen workload (e.g. podinfo), write a config for it, run one chaos scenario, record the agent's diagnosis. **No agent code changes allowed.** | [ME] (CC may help deploy the workload) |
 
-**Done when:** the eval report exists, and the agent gives a sane diagnosis on the unseen workload using config only.
+**Done when:** the eval report compares the agent, HolmesGPT and the baseline, and the agent gives a sane diagnosis on the unseen workload using config only.
 
 ---
 

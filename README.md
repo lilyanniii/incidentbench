@@ -8,7 +8,7 @@ To test it, a **simulated inference service** runs as a harness. Failures are
 injected on purpose with chaos experiments, so the true root cause is always
 known. That turns the harness into a labelled evaluation set for the agent.
 
-> Status: Milestone 2 (the chaos) is in progress. See [SPEC.md](SPEC.md) for the roadmap.
+> Status: Milestone 3 (the agent) is in progress. See [SPEC.md](SPEC.md) for the roadmap.
 
 ## Architecture (so far)
 
@@ -71,6 +71,32 @@ then inject one scenario at a time:
 Use steady load, not burst: bursts alone push sim-service near its CPU limit and
 blur the signatures (see [docs/milestone-1-findings.md](docs/milestone-1-findings.md)).
 
+## Run the agent
+
+The agent runs on your machine (not in the cluster) and reads Prometheus at
+`localhost:9090` and pods through your kubeconfig.
+
+```bash
+make agent-setup                      # once: virtualenv + dependencies
+export ANTHROPIC_API_KEY=...          # read by the Anthropic SDK, never stored in config
+make agent-run                        # serves http://localhost:8080
+```
+
+Open **http://localhost:8080** for the dashboard: incident feed, evidence trail,
+runbook, and approve/dismiss. It is one static page served by the agent.
+
+Triggers:
+- **Alertmanager** calls `POST /alerts` when a harness alert fires. `make up` wires
+  this up; if your Docker network changes, re-run `make alerting`.
+- **Manual:** `curl -X POST localhost:8080/investigate -H 'content-type: application/json' -d '{"lookback_minutes": 15}'`
+
+Incidents are stored in `agent/data/incidents.db`; the JSON API is `GET /incidents`.
+Everything the agent knows about its target comes from [config/sim-harness.yaml](config/sim-harness.yaml).
+The agent logic's interface is described in [agent/CONTRACT.md](agent/CONTRACT.md).
+
+If Alertmanager can't reach the agent, check that a host firewall allows port 8080
+from the kind network (Docker's bridge, usually `172.18.0.0/16`).
+
 Tear down: `make down`. Run `make help` to list all targets.
 
 ## Repo layout
@@ -84,4 +110,6 @@ Tear down: `make down`. Run `make help` to list all targets.
 | `deploy/k8s` | Harness Deployments, Services, loadgen Job |
 | `deploy/observability` | Helm values, ServiceMonitors, Grafana dashboard |
 | `deploy/chaos` | Chaos Mesh values and the three experiments |
-| `agent`, `dashboard`, `eval`, `config` | Milestones 3 and 4 |
+| `agent` | Agent server: config, storage, triggers, and the investigator (your code) |
+| `config` | Agent config files, one per target workload |
+| `eval` | Ground truth for chaos scenarios (Go eval runner comes in Milestone 4) |

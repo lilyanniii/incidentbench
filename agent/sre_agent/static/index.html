@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sre-agent incidents</title>
+<!--
+  Task 3.9: the whole dashboard. One static file served by the agent at "/", plain JS,
+  no build step. Every value from a diagnosis is LLM output, so it is only ever written
+  with textContent (never innerHTML): a diagnosis can't inject markup into the page.
+-->
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --muted:#667085; --line:#e4e7ec;
+          --blue:#2e6bd9; --green:#1a7f4b; --red:#c0362c; --amber:#b25e09; --gray:#667085; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.5 system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; align-items:baseline; gap:12px; padding:14px 24px; background:var(--card); border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0; } header a { color:inherit; text-decoration:none; }
+  #target { color:var(--muted); }
+  main { max-width:1000px; margin:20px auto; padding:0 16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:16px 18px; margin-bottom:14px; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:500; font-size:12px; }
+  tbody tr { cursor:pointer; } tbody tr:hover { background:#f0f4fb; }
+  .badge { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; color:#fff; background:var(--gray); white-space:nowrap; }
+  .s-queued,.s-investigating { background:var(--blue); } .s-diagnosed { background:var(--amber); }
+  .s-approved { background:var(--green); } .s-failed { background:var(--red); }
+  .chip { display:inline-block; padding:1px 8px; margin:2px 4px 2px 0; border:1px solid var(--line); border-radius:4px; font-family:ui-monospace,monospace; font-size:12px; }
+  .muted { color:var(--muted); } h2 { font-size:18px; margin:0 0 6px; } h3 { font-size:13px; margin:0 0 8px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+  ol.evidence { margin:0; padding-left:20px; } ol.evidence li { margin-bottom:10px; }
+  .kv { font-family:ui-monospace,monospace; font-size:12px; color:var(--muted); word-break:break-all; }
+  pre { white-space:pre-wrap; word-wrap:break-word; margin:0; font:13px/1.5 ui-monospace,monospace; }
+  .error { color:var(--red); }
+  button { font:inherit; padding:6px 14px; border-radius:6px; border:1px solid var(--line); background:var(--card); cursor:pointer; margin-right:8px; }
+  button.primary { background:var(--green); border-color:var(--green); color:#fff; }
+  button:disabled { opacity:.4; cursor:default; }
+  .empty { text-align:center; color:var(--muted); padding:30px; }
+</style>
+</head>
+<body>
+<header><h1><a href="#/">sre-agent</a></h1><span id="target"></span></header>
+<main id="app"></main>
+<script>
+"use strict";
+const app = document.getElementById("app");
+let timer = null;
+
+// Small DOM helper: el("td", {className: "x"}, "text", childNode, ...). Strings become text nodes.
+function el(tag, props, ...children) {
+  const n = Object.assign(document.createElement(tag), props || {});
+  for (const c of children.flat()) if (c != null) n.append(c instanceof Node ? c : String(c));
+  return n;
+}
+const badge = (status) => el("span", { className: "badge s-" + status }, status);
+const fmtTime = (iso) => iso ? new Date(iso).toLocaleString() : "";
+const text = (v) => v == null ? "" : typeof v === "string" ? v : JSON.stringify(v);
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
+  return r.json();
+}
+
+// The diagnosis shape belongs to the agent code (see agent/CONTRACT.md), so read it defensively.
+function rootCause(d) {
+  const rc = d && d.root_cause;
+  return rc && typeof rc === "object" ? (rc.description || JSON.stringify(rc)) : text(rc);
+}
+function confidence(d) {
+  const c = d && d.confidence;
+  return typeof c === "number" ? Math.round(c * 100) + "%" : text(c);
+}
+
+async function renderList() {
+  const incidents = await api("/incidents");
+  if (!incidents.length) {
+    app.replaceChildren(el("div", { className: "card empty" },
+      "No incidents yet. They appear when an alert fires, or after POST /investigate."));
+    return;
+  }
+  const rows = incidents.map((inc) => {
+    const tr = el("tr", {},
+      el("td", {}, "#" + inc.id), el("td", {}, badge(inc.status)),
+      el("td", {}, (inc.diagnosis && inc.diagnosis.summary) || el("span", { className: inc.error ? "error" : "muted" },
+        inc.error || triggerLabel(inc))),
+      el("td", { className: "muted" }, inc.source), el("td", { className: "muted" }, fmtTime(inc.created_at)));
+    tr.onclick = () => { location.hash = "#/incidents/" + inc.id; };
+    return tr;
+  });
+  app.replaceChildren(el("div", { className: "card" }, el("table", {},
+    el("thead", {}, el("tr", {}, ["ID", "Status", "Summary", "Source", "Created"].map((h) => el("th", {}, h)))),
+    el("tbody", {}, rows))));
+}
+
+function triggerLabel(inc) {
+  const alerts = (inc.trigger && inc.trigger.alerts) || [];
+  if (alerts.length) return "Alerts: " + alerts.map((a) => a.name).join(", ");
+  return (inc.trigger && inc.trigger.note) || "manual investigation";
+}
+
+function evidenceItem(ev) {
+  const known = ["source", "observation", "timestamp"];
+  const extra = Object.entries(ev || {}).filter(([k]) => !known.includes(k));
+  return el("li", {},
+    el("div", {}, ev.source ? el("span", { className: "chip" }, ev.source) : null, text(ev.observation)),
+    ev.timestamp ? el("div", { className: "muted" }, fmtTime(ev.timestamp) || ev.timestamp) : null,
+    extra.map(([k, v]) => el("div", { className: "kv" }, k + ": " + text(v))));
+}
+
+async function renderDetail(id) {
+  const inc = await api("/incidents/" + id);
+  const d = inc.diagnosis;
+  const parts = [];
+
+  parts.push(el("div", { className: "card" },
+    el("div", {}, badge(inc.status), " ", el("span", { className: "muted" },
+      `#${inc.id} · ${inc.source} · window ${fmtTime(inc.window_start)} → ${fmtTime(inc.window_end)}`)),
+    el("h2", { style: "margin-top:8px" }, (d && d.summary) || triggerLabel(inc)),
+    inc.error ? el("div", { className: "error" }, inc.error) : null,
+    ["queued", "investigating"].includes(inc.status) ? el("div", { className: "muted" }, "Investigating… this page refreshes on its own.") : null));
+
+  if (d) {
+    parts.push(el("div", { className: "card" }, el("h3", {}, "Root cause"),
+      el("div", {}, rootCause(d)),
+      el("div", { className: "muted", style: "margin-top:6px" }, "Confidence: ", confidence(d)),
+      (d.affected_resources || []).length ? el("div", { style: "margin-top:6px" },
+        d.affected_resources.map((r) => el("span", { className: "chip" }, text(r)))) : null));
+
+    const ev = Array.isArray(d.evidence) ? d.evidence : [];
+    parts.push(el("div", { className: "card" }, el("h3", {}, `Evidence (${ev.length})`),
+      ev.length ? el("ol", { className: "evidence" }, ev.map(evidenceItem)) : el("div", { className: "error" }, "No evidence cited.")));
+
+    const extra = Object.entries(d).filter(([k]) =>
+      !["summary", "root_cause", "confidence", "evidence", "affected_resources"].includes(k));
+    if (extra.length) parts.push(el("div", { className: "card" }, el("h3", {}, "Other fields"),
+      extra.map(([k, v]) => el("div", { className: "kv" }, k + ": " + text(v)))));
+  }
+
+  if (inc.runbook) parts.push(el("div", { className: "card" }, el("h3", {}, "Runbook (draft, for human review)"), el("pre", {}, inc.runbook)));
+
+  const approve = el("button", { className: "primary", disabled: inc.status !== "diagnosed" }, "Approve runbook");
+  const dismiss = el("button", { disabled: !["diagnosed", "failed"].includes(inc.status) }, "Dismiss");
+  approve.onclick = () => decide(id, "approve");
+  dismiss.onclick = () => decide(id, "dismiss");
+  parts.push(el("div", { className: "card" }, approve, dismiss,
+    el("span", { className: "muted" }, "Approval records sign-off only; nothing is executed.")));
+
+  parts.push(el("details", { className: "card" }, el("summary", { className: "muted" }, "Trigger"),
+    el("pre", {}, JSON.stringify(inc.trigger, null, 2))));
+  app.replaceChildren(...parts);
+}
+
+async function decide(id, action) {
+  try { await api(`/incidents/${id}/${action}`, { method: "POST" }); }
+  catch (e) { alert(e.message); }
+  route();
+}
+
+async function route() {
+  clearTimeout(timer);
+  const m = location.hash.match(/^#\/incidents\/(\d+)$/);
+  try { await (m ? renderDetail(m[1]) : renderList()); }
+  catch (e) { app.replaceChildren(el("div", { className: "card error" }, "Could not load: " + e.message)); }
+  // Poll so new incidents and finished investigations show up without a reload.
+  // Skipped while the trigger <details> is open, so it doesn't snap shut mid-read.
+  schedule();
+}
+function schedule() {
+  timer = setTimeout(() => document.querySelector("details[open]") ? schedule() : route(), 5000);
+}
+
+window.addEventListener("hashchange", route);
+api("/healthz").then((h) => { document.getElementById("target").textContent = "target: " + h.target; }).catch(() => {});
+route();
+</script>
+</body>
+</html>

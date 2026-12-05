@@ -44,6 +44,25 @@ alertmanager:
   service:
     type: NodePort
     nodePort: 30093
+  # Route alerts labelled notify=sre-agent (our symptom rules) to the agent; drop the rest.
+  # group_by namespace: one fault often fires several alerts (latency + errors), and
+  # grouping them gives one notification, so one incident and one investigation.
+  config:
+    route:
+      receiver: "null"
+      group_by: [namespace]
+      group_wait: 10s
+      group_interval: 1m
+      repeat_interval: 4h
+      routes:
+        - receiver: sre-agent
+          matchers: ['notify="sre-agent"']
+    receivers:
+      - name: "null"
+      - name: sre-agent
+        webhook_configs:
+          - url: http://sre-agent.monitoring.svc.cluster.local:8080/alerts
+            send_resolved: true   # the agent uses "resolved" to end deduplication for the group
   alertmanagerSpec:
     resources:
       requests: { cpu: 10m, memory: 32Mi }

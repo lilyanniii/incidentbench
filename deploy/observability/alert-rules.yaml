@@ -1,0 +1,53 @@
+# Alert rules for the sim harness (task 3.8).
+#
+# Alerts are named after SYMPTOMS (slow, failing, pods replaced), never causes.
+# That's standard practice, and here it also keeps the eval honest: an alert called
+# "CpuStress" would hand the agent the answer.
+#
+# Only alerts labelled notify: sre-agent are routed to the agent. kube-prometheus-stack's
+# built-in rules also fire in this namespace, and some name causes (CPUThrottlingHigh),
+# which would hand the agent the answer during the eval.
+#
+# Timing (the 2-minute goal): rate windows of 1m, `for: 30s`, rule evaluation every
+# 15s and Alertmanager group_wait of 10s put the webhook about 60-90 s after a fault.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: sim-harness
+  namespace: harness
+spec:
+  groups:
+    - name: sim-harness.symptoms
+      rules:
+        - alert: SimServiceHighLatency
+          expr: histogram_quantile(0.99, sum by (le) (rate(sim_request_latency_seconds_bucket{namespace="harness"}[1m]))) > 1
+          for: 30s
+          keep_firing_for: 2m   # p99 swings around the threshold mid-fault; don't report recovery on a dip
+          labels: { severity: warning, namespace: harness, service: sim-service, notify: sre-agent }
+          annotations:
+            summary: sim-service p99 latency is above 1s
+            description: 'p99 latency is {{ $value | humanizeDuration }} (threshold 1s).'
+
+        - alert: SimServiceHighErrorRate
+          expr: |
+            (sum(rate(sim_requests_total{namespace="harness",status="error"}[1m])) or vector(0))
+              / sum(rate(sim_requests_total{namespace="harness"}[1m])) > 0.05
+          for: 30s
+          keep_firing_for: 2m   # p99 swings around the threshold mid-fault; don't report recovery on a dip
+          labels: { severity: warning, namespace: harness, service: sim-service, notify: sre-agent }
+          annotations:
+            summary: sim-service error rate is above 5%
+            description: 'Error ratio is {{ $value | humanizePercentage }}.'
+
+        # Fires when SOME but not all sim-service pods are younger than 5 minutes, for 1 minute:
+        # a pod was replaced unexpectedly. A rolling restart replaces every pod within
+        # seconds, so it never stays partial for a minute.
+        - alert: SimServicePodReplaced
+          expr: |
+            count((time() - kube_pod_start_time{namespace="harness",pod=~"sim-service-.*"}) < 300)
+              / count(kube_pod_start_time{namespace="harness",pod=~"sim-service-.*"}) < 1
+          for: 1m
+          labels: { severity: info, namespace: harness, service: sim-service, notify: sre-agent }
+          annotations:
+            summary: A sim-service pod was replaced in the last 5 minutes
+            description: 'Fraction of pods younger than 5 minutes: {{ $value | humanizePercentage }}.'

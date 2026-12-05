@@ -1,0 +1,25 @@
+# Lets Alertmanager (inside kind) reach the agent running on the host.
+# A Service with no selector plus a hand-written EndpointSlice is the standard way to
+# give an outside address a cluster DNS name. `make alerting` fills in __HOST_IP__
+# with the kind network's gateway, which is the host as seen from the cluster.
+apiVersion: v1
+kind: Service
+metadata:
+  name: sre-agent
+  namespace: monitoring
+spec:
+  ports:
+    - { name: http, port: 8080, targetPort: 8080 }
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: sre-agent-host
+  namespace: monitoring
+  labels:
+    kubernetes.io/service-name: sre-agent
+addressType: IPv4
+ports:
+  - { name: http, port: 8080, protocol: TCP }
+endpoints:
+  - addresses: ["__HOST_IP__"]
