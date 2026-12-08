@@ -14,7 +14,7 @@ REF_AGENT := contestants/reference-agent
 .DEFAULT_GOAL := help
 .PHONY: help check-tools up down cluster-up cluster-down observability chaos-install build \
         target-deploy target-status bench-build scenarios validate health bench inject investigate \
-        contestants-setup test
+        contestants-setup test hooks lint-git
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -106,3 +106,14 @@ test: ## Unit tests (Go runner and Python contestants)
 	cd bench && go test -count=1 ./...  # -count=1: tests read scenario files outside the module
 	python3 -m unittest discover -s contestants/rules-baseline -p 'test_*.py'
 	@test -x $(REF_AGENT)/.venv/bin/python && cd $(REF_AGENT) && .venv/bin/python -m unittest discover -p 'test_*.py' || echo "skip reference-agent tests (run make contestants-setup)"
+	python3 -m unittest discover -s scripts -p 'test_*.py'
+	@$(MAKE) --no-print-directory lint-git
+
+# ---------- git conventions ----------
+
+hooks: ## Install the git hooks that check commit messages and branch names
+	git config core.hooksPath .githooks
+	@echo "hooks installed from .githooks/"
+
+lint-git: ## Check the current branch's name and its commits since the rule began
+	@python3 scripts/gitlint.py branch && echo "gitlint: branch and commits ok"

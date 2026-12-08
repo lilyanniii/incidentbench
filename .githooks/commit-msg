@@ -1,0 +1,3 @@
+#!/bin/sh
+# Rejects a commit whose message breaks the convention in scripts/gitlint.py.
+exec python3 "$(git rev-parse --show-toplevel)/scripts/gitlint.py" msg "$1"

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Rejects a push of a misnamed branch or of commits that break the convention.
+exec python3 "$(git rev-parse --show-toplevel)/scripts/gitlint.py" pre-push
