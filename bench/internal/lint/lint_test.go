@@ -55,6 +55,35 @@ func (f file) pos(n ast.Node) string {
 	return rel + ":" + strconv.Itoa(p.Line)
 }
 
+// A blank identifier in the last position on the left of a call discards its
+// error. The runner once dropped results.jsonl rows this way, which silently
+// changed the leaderboard's denominators. A discard is allowed only with a
+// comment on the same line that says why the result cannot matter.
+func TestNoUnexplainedDiscards(t *testing.T) {
+	for _, f := range sources(t) {
+		commented := map[int]bool{}
+		for _, cg := range f.ast.Comments {
+			commented[f.fset.Position(cg.Pos()).Line] = true
+		}
+		ast.Inspect(f.ast, func(n ast.Node) bool {
+			as, ok := n.(*ast.AssignStmt)
+			if !ok || len(as.Rhs) != 1 {
+				return true
+			}
+			if _, isCall := as.Rhs[0].(*ast.CallExpr); !isCall {
+				return true
+			}
+			// Go returns the error last, so `_, err = f()` keeps it and passes.
+			last, ok := as.Lhs[len(as.Lhs)-1].(*ast.Ident)
+			if ok && last.Name == "_" && !commented[f.fset.Position(as.Pos()).Line] {
+				t.Errorf("%s: a call's last result (by convention its error) is discarded with _ and no comment. "+
+					"Handle the error, or add a same-line comment saying why it cannot matter.", f.pos(as))
+			}
+			return true
+		})
+	}
+}
+
 // Comparing against a string literal that equals a declared constant forks
 // the vocabulary: renaming the constant leaves the literal behind, and the
 // comparison quietly stops matching. report.go once compared Status with "ok"

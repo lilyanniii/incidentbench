@@ -55,7 +55,7 @@ func (c *commandContestant) Name() string { return c.cfg.Name }
 
 func (c *commandContestant) Investigate(ctx context.Context, req protocol.Request, log io.Writer) Result {
 	start := time.Now()
-	body, _ := json.Marshal(req)
+	body, _ := json.Marshal(req) // Request holds only strings, times and string maps: Marshal cannot fail
 	cmd := exec.Command(c.cfg.Command[0], c.cfg.Command[1:]...)
 	cmd.Dir = c.baseDir
 	if c.cfg.Dir != "" {
@@ -81,11 +81,11 @@ func (c *commandContestant) Investigate(ctx context.Context, req protocol.Reques
 	select {
 	case err = <-done:
 	case <-ctx.Done():
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) // ESRCH just means the group already exited; Wait reports the outcome
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // ESRCH just means the group already exited; Wait reports the outcome
 			<-done
 		}
 		return Result{Status: record.StatusTimeout, Error: "no answer before the deadline", Duration: time.Since(start)}
@@ -141,7 +141,7 @@ func (c *httpContestant) Name() string { return c.cfg.Name }
 
 func (c *httpContestant) Investigate(ctx context.Context, req protocol.Request, log io.Writer) Result {
 	start := time.Now()
-	body, _ := json.Marshal(req)
+	body, _ := json.Marshal(req) // Request holds only strings, times and string maps: Marshal cannot fail
 	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.URL, bytes.NewReader(body))
 	if err != nil {
 		return Result{Status: record.StatusError, Error: err.Error()}

@@ -55,7 +55,7 @@ func main() {
 	cfgPath := global.String("config", "bench.yaml", "path to bench.yaml")
 	kctx := global.String("context", "", "kube context (overrides target.yaml)")
 	global.Usage = func() { fmt.Fprint(os.Stderr, usage) }
-	_ = global.Parse(os.Args[1:])
+	_ = global.Parse(os.Args[1:]) // ExitOnError: Parse exits instead of returning an error
 	args := global.Args()
 	if len(args) == 0 {
 		global.Usage()
@@ -215,7 +215,7 @@ func cmdValidate(e *env) error {
 func cmdSetup(ctx context.Context, e *env, args []string) error {
 	fs := flag.NewFlagSet("setup", flag.ExitOnError)
 	force := fs.Bool("force", false, "regenerate all certificates")
-	_ = fs.Parse(args)
+	_ = fs.Parse(args) // ExitOnError: Parse exits instead of returning an error
 	k, err := kube.New(e.target.KubeContext, e.target.Namespace)
 	if err != nil {
 		return err
@@ -254,7 +254,7 @@ func cmdRun(ctx context.Context, e *env, args []string) error {
 	observe := fs.Duration("observe", 0, "override every scenario's observe time")
 	timeout := fs.Duration("timeout", 0, "override every scenario's investigation timeout")
 	out := fs.String("out", "", "results directory (default results/<timestamp>)")
-	_ = fs.Parse(args)
+	_ = fs.Parse(args) // ExitOnError: Parse exits instead of returning an error
 
 	scens, err := e.scenarios(*sc)
 	if err != nil {
@@ -308,15 +308,29 @@ func cmdReport(args []string, cfgPath string) error {
 		return errors.New("usage: incidentbench report <results-dir>")
 	}
 	dir := args[0]
-	var meta record.Meta
-	if b, err := os.ReadFile(filepath.Join(dir, "meta.json")); err == nil {
-		_ = json.Unmarshal(b, &meta)
+	var meta *record.Meta
+	b, err := os.ReadFile(filepath.Join(dir, "meta.json"))
+	switch {
+	case errors.Is(err, os.ErrNotExist): // the report omits its header line
+	case err != nil:
+		return err
+	default:
+		meta = &record.Meta{}
+		if err := json.Unmarshal(b, meta); err != nil {
+			return fmt.Errorf("%s/meta.json: %w", dir, err)
+		}
 	}
+	// Results can be reported away from their checkout, so missing scenarios
+	// only cost the report its incident links. Say so instead of hiding it.
 	var scens []*scenario.Scenario
-	if e, err := load(cfgPath, ""); err == nil {
-		scens, _ = e.scenarios("all")
+	e, err := load(cfgPath, "")
+	if err == nil {
+		scens, err = e.scenarios("all")
 	}
-	if err := writeReport(dir, &meta, scens); err != nil {
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: report without scenario details: %v\n", err)
+	}
+	if err := writeReport(dir, meta, scens); err != nil {
 		return err
 	}
 	fmt.Println(filepath.Join(dir, "report.md"))
@@ -326,7 +340,7 @@ func cmdReport(args []string, cfgPath string) error {
 func cmdInject(ctx context.Context, e *env, args []string) error {
 	fs := flag.NewFlagSet("inject", flag.ExitOnError)
 	hold := fs.Duration("hold", 0, "revert after this long (default: wait for Ctrl-C)")
-	_ = fs.Parse(args)
+	_ = fs.Parse(args) // ExitOnError: Parse exits instead of returning an error
 	if fs.NArg() != 1 {
 		return errors.New("usage: incidentbench inject [--hold 5m] <scenario>")
 	}
@@ -373,7 +387,7 @@ func cmdInvestigate(ctx context.Context, e *env, args []string) error {
 	timeout := fs.Duration("timeout", 10*time.Minute, "how long the contestant may take")
 	alert := fs.String("alert", "ManualInvestigation", "trigger alertname")
 	summary := fs.String("summary", "An engineer asked for an investigation of the last few minutes.", "trigger summary")
-	_ = fs.Parse(args)
+	_ = fs.Parse(args) // ExitOnError: Parse exits instead of returning an error
 	if *name == "" {
 		return errors.New("--contestant is required")
 	}
@@ -395,7 +409,7 @@ func cmdInvestigate(ctx context.Context, e *env, args []string) error {
 	if len(res.Raw) > 0 {
 		var pretty any
 		if json.Unmarshal(res.Raw, &pretty) == nil {
-			b, _ := json.MarshalIndent(pretty, "", "  ")
+			b, _ := json.MarshalIndent(pretty, "", "  ") // pretty was just decoded from JSON, so it re-encodes
 			fmt.Println(string(b))
 		} else {
 			fmt.Println(string(res.Raw))

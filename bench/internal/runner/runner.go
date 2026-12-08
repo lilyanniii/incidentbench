@@ -69,7 +69,9 @@ func (r *Runner) Run(ctx context.Context, scenarios []*scenario.Scenario, dir st
 	for _, s := range scenarios {
 		meta.Scenarios = append(meta.Scenarios, s.ID)
 	}
-	_ = record.WriteJSON(filepath.Join(dir, "meta.json"), meta)
+	if err := record.WriteJSON(filepath.Join(dir, "meta.json"), meta); err != nil {
+		return nil, err
+	}
 	w, err := record.NewWriter(filepath.Join(dir, "results.jsonl"))
 	if err != nil {
 		return nil, err
@@ -98,8 +100,7 @@ func (r *Runner) Run(ctx context.Context, scenarios []*scenario.Scenario, dir st
 		}
 	}
 	meta.FinishedAt = time.Now().UTC()
-	_ = record.WriteJSON(filepath.Join(dir, "meta.json"), meta)
-	return meta, nil
+	return meta, record.WriteJSON(filepath.Join(dir, "meta.json"), meta)
 }
 
 func (r *Runner) runOne(ctx context.Context, s *scenario.Scenario, run int, dir string, w *record.Writer) error {
@@ -109,12 +110,17 @@ func (r *Runner) runOne(ctx context.Context, s *scenario.Scenario, run int, dir 
 	base := record.Record{
 		Scenario: s.ID, Run: run, ExpectedCategory: s.Answer.Category, ExpectedComponents: s.Answer.Components,
 	}
-	harnessFail := func(msg string) {
+	// harnessFail records the attempt for every contestant, so a harness
+	// failure shows up in the report instead of shrinking its denominators.
+	harnessFail := func(msg string) error {
 		for _, c := range r.Contestants {
 			rec := base
 			rec.Contestant, rec.Status, rec.Error = c.Name(), record.StatusHarnessError, msg
-			_ = w.Write(rec)
+			if err := w.Write(rec); err != nil {
+				return err
+			}
 		}
+		return nil
 	}
 
 	stable := r.Target.Health.StableFor.Or(30 * time.Second)
@@ -123,8 +129,8 @@ func (r *Runner) runOne(ctx context.Context, s *scenario.Scenario, run int, dir 
 	}
 	r.logf("  waiting for a healthy baseline (%s stable)", stable)
 	if err := r.WaitHealthy(ctx, r.Target.Health.Timeout.Or(10*time.Minute)+stable, stable); err != nil {
-		harnessFail("target not healthy before injection: " + err.Error())
-		return fmt.Errorf("target never became healthy: %w", err)
+		return errors.Join(fmt.Errorf("target never became healthy: %w", err),
+			harnessFail("target not healthy before injection: "+err.Error()))
 	}
 
 	snaps, injectedAt, err := r.Inject(ctx, s)
@@ -137,11 +143,12 @@ func (r *Runner) runOne(ctx context.Context, s *scenario.Scenario, run int, dir 
 		}
 	}()
 	if err != nil {
-		harnessFail("inject: " + err.Error())
-		return nil
+		return harnessFail("inject: " + err.Error())
 	}
 	r.logf("  injected at %s", injectedAt.Local().Format("15:04:05"))
-	_ = record.WriteJSON(filepath.Join(dir, "inject.json"), map[string]any{"injected_at": injectedAt, "steps": s.Inject})
+	if err := record.WriteJSON(filepath.Join(dir, "inject.json"), map[string]any{"injected_at": injectedAt, "steps": s.Inject}); err != nil {
+		return err
+	}
 
 	observe := s.Timing.Observe.Or(3 * time.Minute)
 	if r.Opts.Observe > 0 {
@@ -149,8 +156,7 @@ func (r *Runner) runOne(ctx context.Context, s *scenario.Scenario, run int, dir 
 	}
 	r.logf("  letting the fault develop for %s", observe)
 	if err := sleep(ctx, observe); err != nil {
-		harnessFail("interrupted")
-		return nil
+		return harnessFail("interrupted")
 	}
 
 	timeout := s.Timing.InvestigateTimeout.Or(10 * time.Minute)
@@ -159,7 +165,9 @@ func (r *Runner) runOne(ctx context.Context, s *scenario.Scenario, run int, dir 
 	}
 	now := time.Now().UTC()
 	req := r.BuildRequest(s.Trigger, injectedAt.Add(-r.Opts.PreWindow), now, now.Add(timeout))
-	_ = record.WriteJSON(filepath.Join(dir, "request.json"), req)
+	if err := record.WriteJSON(filepath.Join(dir, "request.json"), req); err != nil {
+		return err
+	}
 
 	r.logf("  asking %d contestant(s), %s limit", len(r.Contestants), timeout)
 	results := r.investigateAll(ctx, req, timeout, dir)
@@ -178,7 +186,9 @@ func (r *Runner) runOne(ctx context.Context, s *scenario.Scenario, run int, dir 
 			}
 		}
 		if len(res.Raw) > 0 {
-			_ = os.WriteFile(filepath.Join(dir, c.Name()+".diagnosis.json"), res.Raw, 0o644)
+			if err := os.WriteFile(filepath.Join(dir, c.Name()+".diagnosis.json"), res.Raw, 0o644); err != nil {
+				return err
+			}
 		}
 		verdict := "WRONG"
 		if rec.Score.Correct {
@@ -452,6 +462,8 @@ func sleep(ctx context.Context, d time.Duration) error {
 
 func randomHex(n int) string {
 	b := make([]byte, n)
-	_, _ = rand.Read(b)
+	if _, err := rand.Read(b); err != nil {
+		panic("crypto/rand: " + err.Error()) // no entropy: nothing downstream can work
+	}
 	return hex.EncodeToString(b)
 }

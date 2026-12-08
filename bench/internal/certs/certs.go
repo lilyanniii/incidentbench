@@ -150,6 +150,9 @@ func leaf(caKey *ecdsa.PrivateKey, ca *x509.Certificate, dns []string, notBefore
 }
 
 func serial() *big.Int {
-	n, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 62))
+	n, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 62))
+	if err != nil {
+		panic("crypto/rand: " + err.Error()) // no entropy: nothing downstream can work
+	}
 	return n
 }
