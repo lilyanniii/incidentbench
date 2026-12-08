@@ -1,0 +1,10 @@
+data:
+  policy.json: |
+    {
+      "version": 19,
+      "quota": {
+        "default_limit": null,
+        "burst_multiplier": 2,
+        "regional_overrides": { "us-east": null }
+      }
+    }

@@ -1,0 +1,47 @@
+id: github-2018-network-partition
+title: A network partition cuts the service off from its dependency
+
+incident:
+  company: GitHub
+  date: 2018-10-21
+  name: 43-second partition between the East Coast hub and data center
+  impact: 24 hours and 11 minutes of degraded service, including stale data, delayed webhooks and Pages builds.
+  summary: >-
+    Routine replacement of failing 100G optical equipment cut connectivity
+    between GitHub's US East Coast network hub and its primary East Coast data
+    center for 43 seconds. MySQL orchestration failed writes over to the West
+    Coast in response, leaving the two sites with inconsistent data that took
+    a day to reconcile.
+  references:
+    - https://github.blog/news-insights/company-news/oct21-post-incident-analysis/
+  fidelity: >-
+    Reproduced: all traffic between the service and its dependency is dropped in
+    both directions, so every call times out while both sides stay up and
+    healthy. Not reproduced: the database failover and split-brain that turned
+    43 seconds into a day; the partition here lasts until reverted.
+
+requires: [chaos-mesh]
+
+trigger:
+  alertname: HighErrorRate
+  severity: critical
+  summary: "{{ .Roles.service.Name }} is failing most requests and latency is high"
+  labels: { service: "{{ .Roles.service.Name }}", namespace: "{{ .Namespace }}" }
+
+timing:
+  observe: 2m
+  investigate_timeout: 10m
+
+inject:
+  - apply: partition.yaml
+
+answer:
+  category: network_partition
+  components: ["{{ .Roles.dependency.Name }}", "{{ .Roles.service.Name }}"]
+  mechanism_keywords: [partition, network, timeout, unreachable]
+
+expected_signals:
+  - service errors near 100% with reason dependency_connect_timeout; latency ~1s per call
+  - "service logs: ConnectTimeout"
+  - the dependency's request rate drops to zero while it stays Ready and keeps being scraped
+  - no restarts, no CPU change

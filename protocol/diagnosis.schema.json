@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "incidentbench/diagnosis/v1",
+  "title": "IncidentBench diagnosis (protocol v1)",
+  "type": "object",
+  "required": ["root_cause", "summary", "evidence"],
+  "properties": {
+    "root_cause": {
+      "type": "object",
+      "required": ["category", "component", "description"],
+      "properties": {
+        "category": { "type": "string", "description": "One id from the request's categories." },
+        "component": { "type": "string", "description": "The workload or object at fault, e.g. feature-store. May be empty only for no_fault." },
+        "description": { "type": "string", "description": "Root cause and mechanism in plain words." }
+      }
+    },
+    "summary": { "type": "string" },
+    "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["type", "observation"],
+        "properties": {
+          "type": { "enum": ["metric", "log", "event", "resource"] },
+          "query": { "type": "string", "description": "For metric evidence: the exact PromQL. The runner re-runs it over the window." },
+          "observation": { "type": "string" },
+          "timestamp": { "type": "string" }
+        }
+      }
+    },
+    "remediation": { "type": "array", "items": { "type": "string" } },
+    "usage": {
+      "type": "object",
+      "description": "Self-reported cost, shown in the leaderboard.",
+      "properties": {
+        "input_tokens": { "type": "integer" },
+        "output_tokens": { "type": "integer" },
+        "cost_usd": { "type": ["number", "null"] },
+        "steps": { "type": "integer" },
+        "model": { "type": "string" }
+      }
+    }
+  }
+}

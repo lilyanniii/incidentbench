@@ -1,0 +1,50 @@
+id: gcp-2025-null-policy-crashloop
+title: A policy update with blank fields crashes every replica on load
+
+incident:
+  company: Google Cloud
+  date: 2025-06-12
+  name: Service Control crash loop on a policy with blank fields
+  impact: About seven hours of failures across many Google Cloud products and the services built on them, worldwide.
+  summary: >-
+    A new quota-policy code path in Service Control had no error handling and no
+    feature flag. When a policy containing unintended blank fields was written to
+    the replicated policy store, every Service Control binary that read it hit a
+    null pointer and crashed, and kept crashing on restart.
+  references:
+    - https://status.cloud.google.com/incidents/ow5i3PPK96RduMcb1SsW
+  fidelity: >-
+    Reproduced: a hot-reloaded quota policy arrives with a null field; the
+    unguarded code path crashes the process on reload and again at every
+    startup, so all replicas end up in CrashLoopBackOff and the service is down.
+    Not reproduced: global replication through Spanner and the retry herd that
+    slowed recovery.
+
+requires: [hot-reload-config]
+
+trigger:
+  alertname: ServiceDown
+  severity: critical
+  summary: "{{ .Roles.service.Name }} has no ready replicas and requests are failing"
+  labels: { service: "{{ .Roles.service.Name }}", namespace: "{{ .Namespace }}" }
+
+timing:
+  observe: 3m
+  investigate_timeout: 10m
+
+inject:
+  - patch:
+      kind: ConfigMap
+      name: "{{ .Roles.service.ConfigMap }}"
+      file: policy-patch.yaml
+
+answer:
+  category: config_change
+  components: ["{{ .Roles.service.Name }}", "{{ .Roles.service.ConfigMap }}"]
+  mechanism_keywords: [policy, "null", blank, none, quota]
+
+expected_signals:
+  - all service pods restart repeatedly and enter CrashLoopBackOff
+  - "previous container logs end with: unhandled error applying policy.json; exiting ... TypeError ... NoneType"
+  - the service's metrics disappear (pods not ready, scrapes fail)
+  - feature-store sees its traffic drop to zero but is healthy

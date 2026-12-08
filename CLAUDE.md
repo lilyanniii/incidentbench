@@ -1,9 +1,14 @@
-# Working agreement
+# Working in this repo
 
-The binding spec lives in [SPEC.md](SPEC.md). Read its "Instructions for Claude Code" before doing anything.
+IncidentBench benchmarks AI incident-response agents against Kubernetes
+failures modeled on real, public outages. Read [README.md](README.md) first.
 
-- **[CC]** tasks: Claude writes the code, then explains the key choices.
-- **[ME]** tasks: Claude does NOT write the implementation. It explains concepts, answers questions, reviews code, and may give snippets under ~10 lines.
-- One milestone at a time; stop at "Done when" and wait for confirmation.
-- New ideas go in V2.md, not into the code.
-- The agent must not hardcode service names, namespaces, or metric names. These come from config.
+- The runner (`bench/`, Go) must not know workload, namespace or metric names.
+  They come from `target/target.yaml` and scenario templates.
+- Scenarios are data (`scenarios/<id>/`). Each one cites a real public
+  postmortem and states its fidelity honestly. See [docs/scenarios.md](docs/scenarios.md).
+- The contestant protocol is versioned (`bench/internal/protocol`,
+  `protocol/*.schema.json`, `docs/protocol.md`). Change all three together, and
+  bump the version on breaking changes.
+- Contestants are read-only and must not read `scenarios/` or `results/`.
+- Run `make test` and `make validate` before committing.

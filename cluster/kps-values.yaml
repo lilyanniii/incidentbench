@@ -1,0 +1,65 @@
+# kube-prometheus-stack values, trimmed to fit a 16 GB laptop running kind.
+fullnameOverride: kps
+
+# kind runs these control-plane components without scrapeable metrics endpoints,
+# so their scrape targets and alert rules just stay red. Turn them off.
+kubeEtcd: { enabled: false }
+kubeControllerManager: { enabled: false }
+kubeScheduler: { enabled: false }
+kubeProxy: { enabled: false }
+# Node exporter adds a DaemonSet that isn't needed: per-container CPU comes from
+# the kubelet's cAdvisor, and pod restarts come from kube-state-metrics.
+nodeExporter: { enabled: false }
+
+# No alerting in the benchmark, so skip the chart's default alert and recording rules.
+defaultRules:
+  create: false
+
+prometheus:
+  service:
+    type: NodePort
+    nodePort: 30090
+  prometheusSpec:
+    scrapeInterval: 15s
+    evaluationInterval: 15s
+    retention: 24h
+    retentionSize: 2GB
+    # By default the operator only selects ServiceMonitors/rules that carry the
+    # Helm release label. Setting these to false makes it pick up every one, so
+    # our manifests don't have to know the release name.
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    resources:
+      requests: { cpu: 200m, memory: 512Mi }
+      limits: { memory: 1536Mi }
+
+# The benchmark triggers contestants itself, so Alertmanager is not needed.
+alertmanager:
+  enabled: false
+
+grafana:
+  adminPassword: admin   # local-only cluster
+  service:
+    type: NodePort
+    nodePort: 30300
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { memory: 384Mi }
+  # The dashboard sidecar loads any ConfigMap labelled grafana_dashboard=1
+  # (it's on by default; spelled out here for clarity).
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+
+kube-state-metrics:
+  resources:
+    requests: { cpu: 10m, memory: 32Mi }
+    limits: { memory: 128Mi }
+
+prometheusOperator:
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { memory: 256Mi }

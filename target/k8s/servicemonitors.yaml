@@ -1,0 +1,21 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: inference-api
+  namespace: inference
+spec:
+  selector:
+    matchLabels: { app: inference-api }
+  endpoints:
+    - { port: http, path: /metrics, interval: 15s }
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: feature-store
+  namespace: inference
+spec:
+  selector:
+    matchLabels: { app: feature-store }
+  endpoints:
+    - { port: metrics, path: /metrics, interval: 15s }

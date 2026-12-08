@@ -1,0 +1,52 @@
+id: epic-2021-expired-certificate
+title: An internal service's TLS certificate expires
+
+incident:
+  company: Epic Games
+  date: 2021-04-06
+  name: Expired wildcard certificate for internal service-to-service traffic
+  impact: Widespread failures across Fortnite, Rocket League, the Epic Games Store and other services; the Launcher took hours longer to recover.
+  summary: >-
+    A wildcard TLS certificate used for much of Epic's internal
+    service-to-service communication expired at 12:00 UTC. Those internal DNS
+    zones were not covered by certificate monitoring. A reissued certificate
+    rolled out 37 minutes later, but the recovery surge, made worse by linear
+    rather than exponential client retries, kept the Launcher down longer.
+  references:
+    - https://www.epicgames.com/site/en-US/expiration-date-4-6-2021
+  fidelity: >-
+    Reproduced: the dependency starts serving a certificate that expired
+    yesterday (its TLS Secret now holds the expired certificate and the server
+    hot-reloads it, as with cert-manager), so every TLS handshake from the
+    service fails verification. Nothing is restarted. Not reproduced: the
+    retry-driven recovery surge.
+
+requires: [tls-dependency]
+
+trigger:
+  alertname: HighErrorRate
+  severity: critical
+  summary: "{{ .Roles.service.Name }} is failing most requests"
+  labels: { service: "{{ .Roles.service.Name }}", namespace: "{{ .Namespace }}" }
+
+timing:
+  observe: 3m          # Secret volumes take up to ~90s to update in the pod
+  investigate_timeout: 10m
+
+inject:
+  - copy:
+      from: { kind: Secret, name: "{{ .Roles.dependency.Secret }}-expired" }
+      to: { kind: Secret, name: "{{ .Roles.dependency.Secret }}" }
+      fields: [data]
+
+answer:
+  category: certificate_expired
+  components: ["{{ .Roles.dependency.Name }}", "{{ .Roles.dependency.Secret }}"]
+  mechanism_keywords: [certificate, expired, tls, ssl]
+
+expected_signals:
+  - service error ratio near 100% (reason dependency_connect_error) after the Secret propagates
+  - "service logs: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: certificate has expired"
+  - featurestore_tls_cert_not_after_timestamp_seconds drops to a time in the past
+  - "dependency logs: serving certificate reloaded ... notAfter <yesterday>"
+  - the dependency's request rate drops to zero, but its pods are Ready and scraped

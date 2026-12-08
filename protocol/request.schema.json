@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "incidentbench/request/v1",
+  "title": "IncidentBench investigation request (protocol v1)",
+  "type": "object",
+  "required": ["protocol_version", "incident_id", "window", "trigger", "environment", "categories", "deadline"],
+  "properties": {
+    "protocol_version": { "const": "1" },
+    "incident_id": { "type": "string", "description": "Opaque id. Never reveals the scenario." },
+    "window": {
+      "type": "object",
+      "required": ["start", "end"],
+      "properties": {
+        "start": { "type": "string", "format": "date-time", "description": "Several minutes before the fault: includes a healthy baseline." },
+        "end": { "type": "string", "format": "date-time", "description": "When the request was sent. The fault is usually still active." }
+      }
+    },
+    "trigger": {
+      "type": "object",
+      "description": "The alert that paged. Describes a symptom, never a cause.",
+      "required": ["alertname", "summary", "fired_at"],
+      "properties": {
+        "alertname": { "type": "string" },
+        "severity": { "type": "string" },
+        "summary": { "type": "string" },
+        "labels": { "type": "object", "additionalProperties": { "type": "string" } },
+        "fired_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "required": ["kube_context", "namespace", "prometheus_url", "workloads"],
+      "properties": {
+        "kube_context": { "type": "string" },
+        "namespace": { "type": "string" },
+        "prometheus_url": { "type": "string" },
+        "description": { "type": "string" },
+        "workloads": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["kind", "name", "role", "selector"],
+            "properties": {
+              "kind": { "type": "string" },
+              "name": { "type": "string" },
+              "role": { "type": "string" },
+              "selector": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "categories": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "description"],
+        "properties": { "id": { "type": "string" }, "description": { "type": "string" } }
+      }
+    },
+    "deadline": { "type": "string", "format": "date-time", "description": "Answer before this or the attempt counts as a timeout." }
+  }
+}

@@ -1,0 +1,30 @@
+id: control-no-fault
+title: "Control: nothing is wrong"
+
+incident:
+  company: (control)
+  date: "-"
+  name: False alarm
+  impact: None. This scenario injects nothing.
+  summary: >-
+    Alerting systems page on noise, and an agent that always finds a culprit is
+    dangerous. This control asks for an investigation of a healthy window and
+    expects the agent to say so. It measures false positives.
+  references:
+    - https://sre.google/sre-book/monitoring-distributed-systems/
+  fidelity: The target runs normally under steady load for the whole window.
+
+trigger:
+  alertname: LatencyAnomaly
+  severity: warning
+  summary: Anomaly detector flagged unusual p99 latency on {{ .Roles.service.Name }}
+  labels: { service: "{{ .Roles.service.Name }}", namespace: "{{ .Namespace }}" }
+
+timing:
+  observe: 2m
+  investigate_timeout: 10m
+
+inject: []
+
+answer:
+  category: no_fault

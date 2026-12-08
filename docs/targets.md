@@ -1,0 +1,29 @@
+# Benchmarking against your own workload
+
+The reference target (`target/`) is a small inference API with a TLS
+dependency. It's there so the benchmark runs on a laptop out of the box. The
+runner itself knows no workload, namespace or metric names. All of that comes
+from a target file.
+
+To point IncidentBench at a different workload:
+
+1. **Write a target file**, modeled on [target/target.yaml](../target/target.yaml):
+   - `namespace`, `kube_context`, `prometheus_url`
+   - `workloads`, each with a unique `role`. Scenarios refer to roles
+     (`service`, `dependency`), not names. Add `config_map` / `secret` where
+     scenarios need them.
+   - `health.checks`: PromQL that must hold before each injection. Usually
+     traffic flowing, low error ratio, sane latency.
+   - `capabilities`: what your workload supports. A scenario that `requires`
+     a capability your target lacks fails validation instead of running badly.
+2. **Point `bench.yaml` at it** with `target: path/to/your-target.yaml`.
+3. **Run `incidentbench validate`.** It renders every scenario against your
+   target and tells you what's missing.
+
+Scenarios that only touch Kubernetes objects (DNS, selector, partition, packet
+loss) work on any target with `service` and `dependency` roles. The
+config-push scenarios need a service that hot-reloads a ConfigMap and fails in
+the documented way, which is why they `require: [hot-reload-config]`.
+
+Never run the benchmark against a cluster that serves real users. Scenarios
+delete Services and cut network paths on purpose.

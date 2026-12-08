@@ -1,115 +1,218 @@
-# AI Incident Agent for Kubernetes
+# IncidentBench
 
-An installable AI agent that watches a Kubernetes workload through Prometheus and
-logs. When something breaks, it investigates, presents a diagnosis with cited
-evidence, and drafts a remediation runbook for a human to approve.
+**A reproducible benchmark for AI incident-response agents on Kubernetes,
+built from real outages.**
 
-To test it, a **simulated inference service** runs as a harness. Failures are
-injected on purpose with chaos experiments, so the true root cause is always
-known. That turns the harness into a labelled evaluation set for the agent.
-
-> Status: Milestone 3 (the agent) is in progress. See [SPEC.md](SPEC.md) for the roadmap.
-
-## Architecture (so far)
+Everyone is building an "AI SRE". Very few can tell you how often theirs finds
+the actual root cause. IncidentBench breaks a live Kubernetes workload in ways
+modeled on public postmortems (Cloudflare, AWS, Google Cloud, GitHub, Reddit,
+Slack, Epic Games), asks your agent what happened, and scores the answer
+against the known cause. It runs on a laptop.
 
 ```
- kind cluster "sre-agent"
- ┌──────────────────────────────────────────────────────────────┐
- │ ns: harness                                                  │
- │   loadgen (Job) ──POST /predict──▶ sim-service ×2 ──GET /work──▶ downstream
- │                                       │ /metrics          │ /metrics
- │ ns: monitoring                        ▼                   ▼
- │   Prometheus ◀── ServiceMonitors ─────┴───────────────────┘
- │   Grafana (dashboard "Harness overview"), Alertmanager
- └──────────────────────────────────────────────────────────────┘
-   localhost:3000 Grafana · localhost:9090 Prometheus · localhost:9093 Alertmanager
+$ make bench CONTESTANTS=rules-baseline,my-agent RUNS=3
+[3/27] aws-2025-dependency-dns-removed (run 1): DynamoDB regional endpoint left with an empty DNS record
+  injected at 14:05:10
+  asking 2 contestant(s), 10m0s limit
+  rules-baseline       CORRECT  dns_failure/feature-store (1s)
+  my-agent             WRONG    dependency_failure/feature-store (94s)
 ```
 
-## Prerequisites
+## Why this exists
 
-You need about 6 GB of free RAM, plus these tools:
+- **Agents are judged by demos.** A demo shows one incident the author picked.
+  A benchmark shows many, and the misses.
+- **The answer has to be known.** Each failure here is injected on purpose,
+  so ground truth is exact, not a human's opinion after the fact.
+- **The failures should be ones that actually happen.** Every scenario
+  reproduces the mechanism of a documented outage, with a link to the
+  postmortem and an honest note on what's simplified.
+- **It should be cheap to run and to extend.** One kind cluster, any agent
+  that speaks JSON, scenarios as YAML.
 
-| Tool | Install (Linux) |
-|---|---|
-| Docker Engine | https://docs.docker.com/engine/install/ (then `sudo usermod -aG docker $USER` and log out and back in) |
-| kind | `go install sigs.k8s.io/kind@latest` or the binary from https://kind.sigs.k8s.io/docs/user/quick-start/#installation |
-| kubectl | https://kubernetes.io/docs/tasks/tools/install-kubectl-linux/ |
-| helm | https://helm.sh/docs/intro/install/ |
-| make | `sudo apt install make` |
+## Scenarios
 
-Run `make check-tools` to verify. Ports 3000, 9090, and 9093 on localhost must be free.
+| Scenario | Real incident | What breaks | Expected answer |
+|---|---|---|---|
+| `cloudflare-2019-regex-cpu` | [Cloudflare, 2019-07-02](https://blog.cloudflare.com/details-of-the-cloudflare-outage-on-july-2-2019/) | A hot-reloaded filter rule with a backtracking regex pins CPU | `config_change` |
+| `cloudflare-2025-oversized-feature-file` | [Cloudflare, 2025-11-18](https://blog.cloudflare.com/18-november-2025-outage/) | A generated feature file doubles past a preallocated limit; every request 500s | `config_change` |
+| `gcp-2025-null-policy-crashloop` | [Google Cloud, 2025-06-12](https://status.cloud.google.com/incidents/ow5i3PPK96RduMcb1SsW) | A policy with blank fields crashes every replica on load, then crash-loops | `config_change` |
+| `aws-2025-dependency-dns-removed` | [AWS, 2025-10-20](https://aws.amazon.com/message/101925/) | The dependency's DNS record disappears | `dns_failure` |
+| `reddit-2023-selector-label-mismatch` | [Reddit, 2023-03-14](https://www.reddit.com/r/RedditEng/comments/11xx5o0/you_broke_reddit_the_piday_outage/) | A selector points at a label the pods don't have; zero endpoints | `service_discovery` |
+| `github-2018-network-partition` | [GitHub, 2018-10-21](https://github.blog/news-insights/company-news/oct21-post-incident-analysis/) | Traffic between service and dependency is fully blocked | `network_partition` |
+| `slack-2021-packet-loss` | [Slack, 2021-01-04](https://slack.engineering/slacks-outage-on-january-4th-2021/) | Heavy packet loss on the path to a backend | `network_degradation` |
+| `epic-2021-expired-certificate` | [Epic Games, 2021-04-06](https://www.epicgames.com/site/en-US/expiration-date-4-6-2021) | An internal service's TLS certificate expires | `certificate_expired` |
+| `control-no-fault` | — | Nothing. A false alarm, to measure false positives | `no_fault` |
 
-## Run it
+Three scenarios share `config_change` on purpose: most real outages start with
+a change, and finding *which* change, from very different symptoms (CPU, 5xx,
+crash loop), is the core skill. Several pairs are deliberately confusable:
+DNS vs. selector mismatch (both "can't reach the dependency"), partition vs.
+packet loss, and an expired certificate that looks like a dependency outage.
+
+## How a run works
+
+```
+for each run, for each scenario:
+  1. wait until the target is healthy for the whole pre-window (default 5m)
+  2. snapshot every object the scenario touches, then inject the fault
+  3. let it develop (2-3 minutes)
+  4. send every contestant the same request, in parallel:
+       the alert, the time window, the namespace, Prometheus, the workloads
+  5. collect diagnoses (10-minute limit each; the fault stays live meanwhile)
+  6. restore the snapshots, so the target recovers
+  7. score: right category AND right component = correct
+```
+
+All contestants investigate **the same live incident**. That makes the
+comparison fair, and it costs one injection per scenario instead of one per
+contestant.
+
+```
+ kind cluster
+ ┌───────────────────────────────────────────────────────────────────┐
+ │ ns inference (the target)                                         │
+ │   loadgen ──▶ inference-api ×2 ──HTTPS──▶ feature-store           │
+ │                 │ hot-reloaded ConfigMap     │ TLS Secret          │
+ │ ns monitoring: Prometheus, Grafana   ns chaos-mesh: Chaos Mesh    │
+ └───────────────────────────────────────────────────────────────────┘
+        ▲ inject / revert (client-go)          ▲ read-only queries
+   incidentbench (Go) ──── request JSON ───▶ contestants (any language)
+        ◀──────────────── diagnosis JSON ────
+```
+
+## Quick start
+
+Prerequisites: Docker, [kind](https://kind.sigs.k8s.io/docs/user/quick-start/#installation),
+kubectl, helm, Go 1.22+, Python 3.10+, and about 6 GB of free RAM. Run
+`make check-tools` to verify.
 
 ```bash
-make up            # kind cluster + kube-prometheus-stack + build images + deploy harness
-make load          # start steady load (20 rps for 10 min)
+make up          # kind cluster, Prometheus, Chaos Mesh, the target workload (~6 min)
+make health      # should print "healthy" about a minute after up finishes
+make scenarios   # list what's available
+
+# The no-LLM baseline: no API key needed. A full pass takes ~80 minutes.
+make bench CONTESTANTS=rules-baseline
+
+# One scenario, three runs:
+make bench CONTESTANTS=rules-baseline SCENARIOS=aws-2025-dependency-dns-removed RUNS=3
 ```
 
-Open http://localhost:3000 (admin / admin) and go to Dashboards → **Harness overview**.
+Results go to `results/<timestamp>/`: a `report.md` with the leaderboard and
+every miss ([sample](docs/sample-results.md): the rules baseline scores 7/9; it
+confuses the selector mismatch and the packet loss with a partition, because all
+three log the same `ConnectTimeout`), `results.jsonl` with one line per answer, and `runs/` with each
+request, diagnosis and contestant log.
 
-Other load shapes:
+The reference LLM agent needs Anthropic credentials (`ant auth login`, or
+`ANTHROPIC_API_KEY`):
 
 ```bash
-make load MODE=burst RPS=20 BURST_RPS=80   # 30 s bursts every 2 min
-make load-logs                              # see what the load generator sees
-make load-stop
+make contestants-setup
+make bench CONTESTANTS=rules-baseline,reference-agent
 ```
 
-## Break it (chaos scenarios)
+Grafana is at http://localhost:3000 (admin / admin), dashboard
+**Target overview**. Watching it during `make inject SCENARIO=...` is the best
+way to see what each failure looks like.
 
-`make up` also installs [Chaos Mesh](https://chaos-mesh.org). Start steady load first,
-then inject one scenario at a time:
+## Add your agent
 
-| Command | What it does | Ends |
-|---|---|---|
-| `make chaos-pod-kill` | SIGKILLs one sim-service pod | One-shot; the Deployment replaces it |
-| `make chaos-cpu-stress` | Runs CPU stressors inside both sim-service containers | After 3 min |
-| `make chaos-downstream-latency` | Adds 300 ms ± 50 ms network delay to downstream's traffic | After 3 min |
+A contestant is a command (request on stdin, diagnosis on stdout) or an HTTP
+endpoint. Add it to `bench.yaml`:
 
-`make chaos-status` lists experiments; `make chaos-stop` ends them early.
-Use steady load, not burst: bursts alone push sim-service near its CPU limit and
-blur the signatures (see [docs/milestone-1-findings.md](docs/milestone-1-findings.md)).
-
-## Run the agent
-
-The agent runs on your machine (not in the cluster) and reads Prometheus at
-`localhost:9090` and pods through your kubeconfig.
-
-```bash
-make agent-setup                      # once: virtualenv + dependencies
-export ANTHROPIC_API_KEY=...          # read by the Anthropic SDK, never stored in config
-make agent-run                        # serves http://localhost:8080
+```yaml
+contestants:
+  - name: my-agent
+    command: [python3, /path/to/my_agent.py]
+  # or
+  - name: my-service
+    url: http://localhost:8081/investigate
 ```
 
-Open **http://localhost:8080** for the dashboard: incident feed, evidence trail,
-runbook, and approve/dismiss. It is one static page served by the agent.
+It receives the alert, the window and where to look, and returns a category
+from a fixed list plus the component at fault:
 
-Triggers:
-- **Alertmanager** calls `POST /alerts` when a harness alert fires. `make up` wires
-  this up; if your Docker network changes, re-run `make alerting`.
-- **Manual:** `curl -X POST localhost:8080/investigate -H 'content-type: application/json' -d '{"lookback_minutes": 15}'`
+```json
+{
+  "root_cause": { "category": "dns_failure", "component": "feature-store",
+                  "description": "The feature-store Service was deleted, so its name no longer resolves." },
+  "summary": "inference-api cannot resolve feature-store",
+  "confidence": 0.9,
+  "evidence": [ { "type": "metric", "query": "sum by (reason) (rate(inference_errors_total[1m]))",
+                  "observation": "dependency_connect_error went from 0 to 19/s at 14:05" } ]
+}
+```
 
-Incidents are stored in `agent/data/incidents.db`; the JSON API is `GET /incidents`.
-Everything the agent knows about its target comes from [config/sim-harness.yaml](config/sim-harness.yaml).
-The agent logic's interface is described in [agent/CONTRACT.md](agent/CONTRACT.md).
+Iterate without running the whole benchmark: `make inject SCENARIO=<id>` in
+one terminal, `make investigate CONTESTANT=my-agent` in another. The full
+protocol, scoring rules and fair-play rules are in
+[docs/protocol.md](docs/protocol.md).
 
-If Alertmanager can't reach the agent, check that a host firewall allows port 8080
-from the kind network (Docker's bridge, usually `172.18.0.0/16`).
+## The included contestants
 
-Tear down: `make down`. Run `make help` to list all targets.
+- **`rules-baseline`** ([contestants/rules-baseline](contestants/rules-baseline/main.py)):
+  ~200 lines of fixed heuristics over pod state, endpoints and log signatures.
+  No LLM. If your agent doesn't clearly beat it, the agent isn't earning its
+  cost.
+- **`reference-agent`** ([contestants/reference-agent](contestants/reference-agent/reference_agent/agent.py)):
+  Claude with six read-only tools (metric discovery, PromQL range and instant
+  queries, Kubernetes objects with their recent writes, events, pod logs). It
+  shows the protocol from the LLM side, including step budgets, cost
+  reporting and a kubectl verb allowlist.
+
+## Scoring, in one paragraph
+
+A run is **correct** when the category matches *and* the component matches
+one of the scenario's accepted names. Category accuracy, how often the
+mechanism is named (e.g. "regex"), how many cited PromQL queries actually
+return data when re-run, median time, and self-reported cost are reported next
+to it. There's no LLM judge, so the same answer always gets the same score.
+Harness failures (the bench, not the agent) are excluded and listed
+separately.
+
+## Add a scenario
+
+A scenario is a folder with a `scenario.yaml`: the incident and its
+postmortem link, the symptom-only alert, inject steps (`apply`, `patch`,
+`delete`, `copy`, `restart`), and the answer. Revert is automatic: the runner
+snapshots everything the steps touch and restores it afterwards. See
+[docs/scenarios.md](docs/scenarios.md). Your own workload instead of the
+reference target: [docs/targets.md](docs/targets.md).
 
 ## Repo layout
 
 | Path | What |
 |---|---|
-| `harness/sim-service` | Simulated inference API (interface in [CONTRACT.md](harness/sim-service/CONTRACT.md)) |
-| `harness/downstream` | Mock dependency with tunable latency and error rate |
-| `harness/loadgen` | Open-loop load generator (steady / burst) |
-| `deploy/kind` | kind cluster config |
-| `deploy/k8s` | Harness Deployments, Services, loadgen Job |
-| `deploy/observability` | Helm values, ServiceMonitors, Grafana dashboard |
-| `deploy/chaos` | Chaos Mesh values and the three experiments |
-| `agent` | Agent server: config, storage, triggers, and the investigator (your code) |
-| `config` | Agent config files, one per target workload |
-| `eval` | Ground truth for chaos scenarios (Go eval runner comes in Milestone 4) |
+| `bench/` | The runner (Go, client-go): inject, revert, health gating, contestant adapters, scoring, reports |
+| `scenarios/` | One folder per scenario |
+| `protocol/` | Category list and JSON Schemas for request and diagnosis |
+| `contestants/` | The rules baseline and the reference agent |
+| `target/` | The reference workload: inference-api, feature-store, loadgen, manifests, Grafana dashboard |
+| `cluster/` | kind, kube-prometheus-stack and Chaos Mesh configuration |
+| `docs/` | Protocol, scenario authoring, custom targets |
+
+## Limits, stated plainly
+
+- **Mechanisms, not outages.** A 2-replica service on kind is not Cloudflare's
+  edge. Each scenario's `fidelity` note says what's left out.
+- **Small N.** Nine scenarios, a few runs each. Report counts, not just
+  percentages.
+- **The answers are in the repo.** A contestant could cheat by reading
+  `scenarios/`. The benchmark relies on the fair-play rules in
+  [docs/protocol.md](docs/protocol.md), as most benchmarks do.
+- **One workload shape.** Scenarios are written against roles, so they port,
+  but every target needs its own health checks and capabilities.
+
+## Roadmap
+
+- More incident mechanisms: retry storms (AWS 2021-12-07), a memory leak
+  ending in OOMKills, a bad rollout caught by a canary, a noisy neighbour on a
+  shared node.
+- Scenario variants: the same mechanism at different severities, to measure
+  sensitivity as well as accuracy.
+- A published leaderboard with per-scenario breakdowns, and adapters for
+  open-source agents such as HolmesGPT.
+- Optional LLM-judged rubric for remediation quality, reported next to (never
+  instead of) the mechanical score.

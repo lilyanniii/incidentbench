@@ -1,0 +1,21 @@
+# Which agents to benchmark. Add yours here (see docs/protocol.md).
+target: target/target.yaml
+scenarios: scenarios
+categories: protocol/categories.yaml
+results: results
+
+contestants:
+  # A no-LLM floor: fixed rules over pod state, endpoints and log patterns.
+  - name: rules-baseline
+    command: [python3, contestants/rules-baseline/main.py]
+
+  # The reference LLM agent (Claude + read-only Kubernetes/Prometheus tools).
+  # Needs credentials: `ant auth login` or ANTHROPIC_API_KEY.
+  - name: reference-agent
+    command: [contestants/reference-agent/.venv/bin/python, -m, reference_agent]
+    dir: contestants/reference-agent
+
+  # Your agent over HTTP, for example:
+  # - name: my-agent
+  #   url: http://localhost:8081/investigate
+  #   headers: { Authorization: "Bearer ${MY_AGENT_TOKEN}" }

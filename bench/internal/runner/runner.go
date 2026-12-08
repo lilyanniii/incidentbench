@@ -1,0 +1,451 @@
+// Package runner drives a benchmark: for each run and scenario it waits for a
+// healthy baseline, injects the fault, lets it develop, asks every contestant
+// to investigate the same live incident in parallel, reverts the fault, and
+// scores the answers.
+//
+// Contestants share one injection per (scenario, run). They are read-only, so
+// they cannot disturb each other, and every contestant sees exactly the same
+// incident data, which makes the comparison fair and halves cluster time.
+package runner
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"incidentbench/internal/config"
+	"incidentbench/internal/contestant"
+	"incidentbench/internal/kube"
+	"incidentbench/internal/prom"
+	"incidentbench/internal/protocol"
+	"incidentbench/internal/record"
+	"incidentbench/internal/scenario"
+	"incidentbench/internal/score"
+)
+
+type Options struct {
+	Runs int
+	// PreWindow: how much healthy time before injection the incident window
+	// includes. The target must be healthy this long before every injection,
+	// so the baseline a contestant sees is clean.
+	PreWindow          time.Duration
+	Observe            time.Duration // overrides each scenario's observe time when set
+	InvestigateTimeout time.Duration // overrides each scenario's timeout when set
+	Out                io.Writer     // progress log
+}
+
+type Runner struct {
+	Target      *config.Target
+	Kube        *kube.Client
+	Prom        *prom.Client
+	Categories  []protocol.Category
+	Contestants []contestant.Contestant
+	Opts        Options
+}
+
+func (r *Runner) logf(format string, a ...any) {
+	fmt.Fprintf(r.Opts.Out, "%s  %s\n", time.Now().Format("15:04:05"), fmt.Sprintf(format, a...))
+}
+
+// Run executes the benchmark and writes results into dir.
+func (r *Runner) Run(ctx context.Context, scenarios []*scenario.Scenario, dir string) (*record.Meta, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	meta := &record.Meta{
+		StartedAt: time.Now().UTC(), Target: r.Target.Name, Runs: r.Opts.Runs,
+		PreWindow: r.Opts.PreWindow.String(), Protocol: protocol.Version,
+	}
+	for _, c := range r.Contestants {
+		meta.Contestants = append(meta.Contestants, c.Name())
+	}
+	for _, s := range scenarios {
+		meta.Scenarios = append(meta.Scenarios, s.ID)
+	}
+	_ = record.WriteJSON(filepath.Join(dir, "meta.json"), meta)
+	w, err := record.NewWriter(filepath.Join(dir, "results.jsonl"))
+	if err != nil {
+		return nil, err
+	}
+	defer w.Close()
+
+	total := r.Opts.Runs * len(scenarios)
+	n := 0
+	for run := 1; run <= r.Opts.Runs; run++ {
+		for _, s := range scenarios {
+			n++
+			if ctx.Err() != nil {
+				meta.Aborted = "interrupted"
+				break
+			}
+			r.logf("[%d/%d] %s (run %d): %s", n, total, s.ID, run, s.Incident.Name)
+			if err := r.runOne(ctx, s, run, filepath.Join(dir, "runs", fmt.Sprintf("%s-r%d", s.ID, run)), w); err != nil {
+				// Only harness failures that leave the cluster in doubt get here.
+				meta.Aborted = err.Error()
+				r.logf("ABORT: %v", err)
+				break
+			}
+		}
+		if meta.Aborted != "" {
+			break
+		}
+	}
+	meta.FinishedAt = time.Now().UTC()
+	_ = record.WriteJSON(filepath.Join(dir, "meta.json"), meta)
+	return meta, nil
+}
+
+func (r *Runner) runOne(ctx context.Context, s *scenario.Scenario, run int, dir string, w *record.Writer) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	base := record.Record{
+		Scenario: s.ID, Run: run, ExpectedCategory: s.Answer.Category, ExpectedComponents: s.Answer.Components,
+	}
+	harnessFail := func(msg string) {
+		for _, c := range r.Contestants {
+			rec := base
+			rec.Contestant, rec.Status, rec.Error = c.Name(), record.StatusHarnessError, msg
+			_ = w.Write(rec)
+		}
+	}
+
+	stable := r.Target.Health.StableFor.Or(30 * time.Second)
+	if r.Opts.PreWindow > stable {
+		stable = r.Opts.PreWindow
+	}
+	r.logf("  waiting for a healthy baseline (%s stable)", stable)
+	if err := r.WaitHealthy(ctx, r.Target.Health.Timeout.Or(10*time.Minute)+stable, stable); err != nil {
+		harnessFail("target not healthy before injection: " + err.Error())
+		return fmt.Errorf("target never became healthy: %w", err)
+	}
+
+	snaps, injectedAt, err := r.Inject(ctx, s)
+	// From here on, always revert, even if interrupted: use a fresh context.
+	defer func() {
+		rctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		if err := r.Revert(rctx, s, snaps); err != nil {
+			r.logf("  WARNING revert: %v", err)
+		}
+	}()
+	if err != nil {
+		harnessFail("inject: " + err.Error())
+		return nil
+	}
+	r.logf("  injected at %s", injectedAt.Local().Format("15:04:05"))
+	_ = record.WriteJSON(filepath.Join(dir, "inject.json"), map[string]any{"injected_at": injectedAt, "steps": s.Inject})
+
+	observe := s.Timing.Observe.Or(3 * time.Minute)
+	if r.Opts.Observe > 0 {
+		observe = r.Opts.Observe
+	}
+	r.logf("  letting the fault develop for %s", observe)
+	if err := sleep(ctx, observe); err != nil {
+		harnessFail("interrupted")
+		return nil
+	}
+
+	timeout := s.Timing.InvestigateTimeout.Or(10 * time.Minute)
+	if r.Opts.InvestigateTimeout > 0 {
+		timeout = r.Opts.InvestigateTimeout
+	}
+	now := time.Now().UTC()
+	req := r.BuildRequest(s.Trigger, injectedAt.Add(-r.Opts.PreWindow), now, now.Add(timeout))
+	_ = record.WriteJSON(filepath.Join(dir, "request.json"), req)
+
+	r.logf("  asking %d contestant(s), %s limit", len(r.Contestants), timeout)
+	results := r.investigateAll(ctx, req, timeout, dir)
+
+	for i, c := range r.Contestants {
+		res := results[i]
+		rec := base
+		rec.Contestant, rec.IncidentID = c.Name(), req.IncidentID
+		rec.Status, rec.Error, rec.DurationSec = res.Status, res.Error, res.Duration.Seconds()
+		rec.InjectedAt, rec.WindowStart, rec.WindowEnd = injectedAt, req.Window.Start, req.Window.End
+		if d := res.Diagnosis; d != nil {
+			rec.GotCategory, rec.GotComponent, rec.Confidence = d.RootCause.Category, d.RootCause.Component, d.Confidence
+			rec.Summary, rec.Usage = d.Summary, d.Usage
+			if res.Status == contestant.StatusOK {
+				rec.Score = score.Grade(ctx, s, d, req.Window, r.checkQuery)
+			}
+		}
+		if len(res.Raw) > 0 {
+			_ = os.WriteFile(filepath.Join(dir, c.Name()+".diagnosis.json"), res.Raw, 0o644)
+		}
+		verdict := "WRONG"
+		if rec.Score.Correct {
+			verdict = "CORRECT"
+		}
+		if res.Status != contestant.StatusOK {
+			verdict = res.Status
+		}
+		r.logf("  %-20s %-8s %s/%s (%.0fs)", c.Name(), verdict, rec.GotCategory, rec.GotComponent, rec.DurationSec)
+		if err := w.Write(rec); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *Runner) investigateAll(ctx context.Context, req protocol.Request, timeout time.Duration, dir string) []contestant.Result {
+	results := make([]contestant.Result, len(r.Contestants))
+	var wg sync.WaitGroup
+	for i, c := range r.Contestants {
+		wg.Add(1)
+		go func(i int, c contestant.Contestant) {
+			defer wg.Done()
+			logf, err := os.Create(filepath.Join(dir, c.Name()+".log"))
+			var log io.Writer = io.Discard
+			if err == nil {
+				defer logf.Close()
+				log = logf
+			}
+			cctx, cancel := context.WithTimeout(ctx, timeout)
+			defer cancel()
+			results[i] = c.Investigate(cctx, req, log)
+		}(i, c)
+	}
+	wg.Wait()
+	return results
+}
+
+func (r *Runner) checkQuery(ctx context.Context, q string, start, end time.Time) bool {
+	qctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	_, samples, err := r.Prom.RangeSamples(qctx, q, start, end, 15*time.Second)
+	return err == nil && samples > 0
+}
+
+// BuildRequest assembles what a contestant receives. It carries nothing that
+// identifies the scenario.
+func (r *Runner) BuildRequest(t scenario.Trigger, start, end, deadline time.Time) protocol.Request {
+	env := protocol.Environment{
+		KubeContext: r.Target.KubeContext, Namespace: r.Target.Namespace,
+		PrometheusURL: r.Target.PrometheusURL, Description: r.Target.Description,
+	}
+	for _, wl := range r.Target.Workloads {
+		if !wl.Hidden {
+			env.Workloads = append(env.Workloads, protocol.Workload{Kind: wl.Kind, Name: wl.Name, Role: wl.Role, Selector: wl.Selector()})
+		}
+	}
+	return protocol.Request{
+		ProtocolVersion: protocol.Version,
+		IncidentID:      "inc-" + randomHex(6),
+		Window:          protocol.Window{Start: start.UTC().Truncate(time.Second), End: end.UTC().Truncate(time.Second)},
+		Trigger: protocol.Trigger{
+			Alertname: t.Alertname, Severity: t.Severity, Summary: t.Summary, Labels: t.Labels, FiredAt: end.UTC().Truncate(time.Second),
+		},
+		Environment: env,
+		Categories:  r.Categories,
+		Deadline:    deadline.UTC().Truncate(time.Second),
+	}
+}
+
+// ---------- inject / revert ----------
+
+// Refs lists every object the scenario's inject steps touch, so they can be
+// snapshotted first.
+func (r *Runner) refs(s *scenario.Scenario) ([]kube.Ref, error) {
+	var out []kube.Ref
+	for _, st := range s.Inject {
+		switch {
+		case st.Apply != "":
+			b, err := s.RenderFile(st.Apply)
+			if err != nil {
+				return nil, err
+			}
+			objs, err := kube.ParseManifests(b)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", st.Apply, err)
+			}
+			for _, o := range objs {
+				out = append(out, kube.RefOf(o))
+			}
+		case st.Patch != nil:
+			out = append(out, toRef(st.Patch.ObjRef))
+		case st.Delete != nil:
+			out = append(out, toRef(*st.Delete))
+		case st.Copy != nil:
+			out = append(out, toRef(st.Copy.To))
+		case st.Restart != nil:
+			out = append(out, toRef(*st.Restart))
+		}
+	}
+	return out, nil
+}
+
+func toRef(o scenario.ObjRef) kube.Ref {
+	return kube.Ref{APIVersion: o.APIVersion, Kind: o.Kind, Name: o.Name}
+}
+
+// Inject snapshots the touched objects and runs the inject steps. On a failed
+// step it returns the snapshots taken so far so the caller can still revert.
+func (r *Runner) Inject(ctx context.Context, s *scenario.Scenario) ([]kube.Snapshot, time.Time, error) {
+	refs, err := r.refs(s)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	snaps, err := r.Kube.Snapshot(ctx, refs)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	at := time.Now().UTC()
+	return snaps, at, r.runSteps(ctx, s, s.Inject)
+}
+
+// Revert restores snapshots, runs cleanup steps, and kicks pods stuck in
+// CrashLoopBackOff so they don't sit out the kubelet's exponential backoff.
+func (r *Runner) Revert(ctx context.Context, s *scenario.Scenario, snaps []kube.Snapshot) error {
+	var errs []error
+	if err := r.Kube.Restore(ctx, snaps); err != nil {
+		errs = append(errs, err)
+	}
+	if err := r.runSteps(ctx, s, s.Cleanup); err != nil {
+		errs = append(errs, err)
+	}
+	for _, wl := range r.Target.Workloads {
+		pods, err := r.Kube.CrashLoopingPods(ctx, wl.Selector())
+		if err == nil && len(pods) > 0 {
+			errs = append(errs, r.Kube.DeletePods(ctx, pods))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (r *Runner) runSteps(ctx context.Context, s *scenario.Scenario, steps []scenario.Step) error {
+	for i, st := range steps {
+		var err error
+		switch {
+		case st.Apply != "":
+			err = r.applyFile(ctx, s, st.Apply)
+		case st.Patch != nil:
+			patch := []byte(st.Patch.Inline)
+			if st.Patch.File != "" {
+				patch, err = s.RenderFile(st.Patch.File)
+			}
+			if err == nil {
+				err = r.Kube.Patch(ctx, toRef(st.Patch.ObjRef), st.Patch.Type, patch)
+			}
+		case st.Delete != nil:
+			err = r.Kube.Delete(ctx, toRef(*st.Delete))
+		case st.Copy != nil:
+			err = r.Kube.Copy(ctx, toRef(st.Copy.From), toRef(st.Copy.To), st.Copy.Fields)
+		case st.Restart != nil:
+			err = r.Kube.Restart(ctx, toRef(*st.Restart))
+		}
+		if err != nil {
+			return fmt.Errorf("step %d (%s): %w", i+1, st.Kind(), err)
+		}
+	}
+	return nil
+}
+
+func (r *Runner) applyFile(ctx context.Context, s *scenario.Scenario, name string) error {
+	b, err := s.RenderFile(name)
+	if err != nil {
+		return err
+	}
+	objs, err := kube.ParseManifests(b)
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	for _, o := range objs {
+		if err := r.Kube.Apply(ctx, o); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ---------- health ----------
+
+// WaitHealthy blocks until the target passes every health check continuously
+// for stableFor, or timeout passes.
+func (r *Runner) WaitHealthy(ctx context.Context, timeout, stableFor time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	var since time.Time
+	last := ""
+	lastLogged := time.Time{}
+	for {
+		ok, why := r.HealthOnce(ctx)
+		switch {
+		case ok && since.IsZero():
+			since = time.Now()
+		case !ok:
+			since = time.Time{}
+			if why != last || time.Since(lastLogged) > time.Minute {
+				r.logf("  not healthy yet: %s", why)
+				last, lastLogged = why, time.Now()
+			}
+		}
+		if ok && time.Since(since) >= stableFor {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			if last == "" {
+				last = "did not stay healthy long enough"
+			}
+			return errors.New(last)
+		}
+		if err := sleep(ctx, 5*time.Second); err != nil {
+			return err
+		}
+	}
+}
+
+// HealthOnce checks Deployments and every PromQL health check once.
+func (r *Runner) HealthOnce(ctx context.Context) (bool, string) {
+	for _, wl := range r.Target.Workloads {
+		if wl.Kind != "Deployment" {
+			continue
+		}
+		ok, why, err := r.Kube.DeploymentReady(ctx, wl.Name)
+		if err != nil {
+			return false, fmt.Sprintf("deployment %s: %v", wl.Name, err)
+		}
+		if !ok {
+			return false, why
+		}
+	}
+	for _, c := range r.Target.Health.Checks {
+		v, ok, err := r.Prom.Scalar(ctx, c.Query, time.Now())
+		if err != nil {
+			return false, fmt.Sprintf("%s: %v", c.Name, err)
+		}
+		if !ok {
+			return false, c.Name + ": no data"
+		}
+		if c.Max != nil && v > *c.Max {
+			return false, fmt.Sprintf("%s = %.3g (max %.3g)", c.Name, v, *c.Max)
+		}
+		if c.Min != nil && v < *c.Min {
+			return false, fmt.Sprintf("%s = %.3g (min %.3g)", c.Name, v, *c.Min)
+		}
+	}
+	return true, ""
+}
+
+func sleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}

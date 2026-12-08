@@ -1,0 +1,33 @@
+# The fixed root-cause vocabulary. Every request carries this list, and a
+# diagnosis must pick exactly one id. The list is deliberately wider than the
+# scenarios, so a contestant cannot win by elimination.
+categories:
+  - id: config_change
+    description: >-
+      A recent change to configuration or content data (rules, feature files,
+      policies, flags, ConfigMaps) introduced the failure. Choose this even when
+      the visible symptom is a crash loop or CPU exhaustion, if a change caused it.
+  - id: code_deploy
+    description: A new version of application code (new image, new release) introduced the failure.
+  - id: resource_saturation
+    description: >-
+      A component runs out of CPU, memory, connections or another resource
+      because of load or a leak, not because of a recent change.
+  - id: pod_failure
+    description: Pods or nodes died or were evicted for reasons unrelated to a change (hardware, OOM from load, eviction).
+  - id: dependency_failure
+    description: A dependency is itself broken or slow (its own bug, overload or outage), while the network to it is fine.
+  - id: network_partition
+    description: Traffic between components is completely blocked; connections time out or never establish.
+  - id: network_degradation
+    description: The network path between components is lossy or slow (packet loss, added latency) but still partly works.
+  - id: dns_failure
+    description: Name resolution fails, so a component cannot find the address of something it calls.
+  - id: service_discovery
+    description: >-
+      The name resolves, but routes to no healthy backends: a Service or
+      load balancer has no endpoints, wrong selectors, or wrong ports.
+  - id: certificate_expired
+    description: A TLS certificate is expired or otherwise invalid, so connections fail during the handshake.
+  - id: no_fault
+    description: Nothing is actually wrong in the window; the alert was a false alarm.

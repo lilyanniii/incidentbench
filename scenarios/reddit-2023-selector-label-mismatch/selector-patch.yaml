@@ -1,0 +1,7 @@
+# Migrate the selector to the "recommended" label scheme. The pods were never relabelled.
+spec:
+  selector:
+{{- range $k, $v := .Roles.dependency.Labels }}
+    {{ $k }}: null
+{{- end }}
+    app.kubernetes.io/name: "{{ .Roles.dependency.Name }}"

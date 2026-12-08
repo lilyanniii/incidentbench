@@ -1,0 +1,50 @@
+id: reddit-2023-selector-label-mismatch
+title: A selector points at a label that no longer exists
+
+incident:
+  company: Reddit
+  date: 2023-03-14
+  name: "Pi-Day outage: Kubernetes upgrade removed a label a selector relied on"
+  impact: Reddit was down for about 314 minutes.
+  summary: >-
+    During an upgrade from Kubernetes 1.23 to 1.24, the node label
+    node-role.kubernetes.io/master was retired in favour of control-plane.
+    Reddit's Calico route reflectors were selected by the old label, so after
+    the upgrade the selector matched nothing, routing information stopped
+    flowing, and pod networking failed across the cluster.
+  references:
+    - https://www.reddit.com/r/RedditEng/comments/11xx5o0/you_broke_reddit_the_piday_outage/
+  fidelity: >-
+    Reproduced: a selector is migrated to a label scheme the pods do not carry
+    (app -> app.kubernetes.io/name), so the dependency's Service matches no pods.
+    DNS still resolves, but the Service has no endpoints, so connections to it
+    go nowhere. Not reproduced: Calico, BGP route reflectors and the cluster
+    upgrade.
+
+trigger:
+  alertname: HighErrorRate
+  severity: critical
+  summary: "{{ .Roles.service.Name }} is failing most requests"
+  labels: { service: "{{ .Roles.service.Name }}", namespace: "{{ .Namespace }}" }
+
+timing:
+  observe: 2m
+  investigate_timeout: 10m
+
+inject:
+  - patch:
+      kind: Service
+      name: "{{ .Roles.dependency.Name }}"
+      file: selector-patch.yaml
+
+answer:
+  category: service_discovery
+  components: ["{{ .Roles.dependency.Name }}"]
+  mechanism_keywords: [selector, label, endpoint]
+
+expected_signals:
+  - service error ratio near 100% within seconds (reason dependency_connect_timeout)
+  - "service logs: ConnectTimeout, the same as a network partition (on kind's kube-proxy a Service with no endpoints drops packets rather than refusing them)"
+  - "what tells it apart from a partition: the Service's selector no longer matches the pods' labels"
+  - the dependency's Service still exists, but its Endpoints/EndpointSlice is empty
+  - the dependency's pods are Running and Ready; its metrics vanish (scraped through the Service)

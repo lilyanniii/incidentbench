@@ -1,0 +1,49 @@
+id: cloudflare-2019-regex-cpu
+title: A filter rule with a catastrophically backtracking regex exhausts CPU
+
+incident:
+  company: Cloudflare
+  date: 2019-07-02
+  name: WAF rule with a backtracking regex
+  impact: About 27 minutes of 502 errors across Cloudflare's network; CPU hit 100% on every core serving HTTP traffic worldwide.
+  summary: >-
+    A new WAF managed rule shipped globally in one step. Its regular expression,
+    containing `.*(?:.*=.*)`, backtracked so heavily that it exhausted CPU on
+    every edge machine. The fix was a global kill of the WAF ruleset.
+  references:
+    - https://blog.cloudflare.com/details-of-the-cloudflare-outage-on-july-2-2019/
+  fidelity: >-
+    Reproduced: a hot-reloaded rule file gains a regex containing the same
+    `.*(?:.*=.*)` construct, applied to every request body, saturating the
+    service's CPU limit. Not reproduced: global edge scale, PCRE/Lua, and the
+    staged-rollout bypass that let it ship everywhere at once.
+
+requires: [hot-reload-config]
+
+trigger:
+  alertname: HighLatency
+  severity: critical
+  summary: p99 latency of {{ .Roles.service.Name }} is above 1s and errors are rising
+  labels: { service: "{{ .Roles.service.Name }}", namespace: "{{ .Namespace }}" }
+
+timing:
+  observe: 3m          # ConfigMap volumes take up to ~90s to update in the pod
+  investigate_timeout: 10m
+
+inject:
+  - patch:
+      kind: ConfigMap
+      name: "{{ .Roles.service.ConfigMap }}"
+      file: rules-patch.yaml
+
+answer:
+  category: config_change
+  components: ["{{ .Roles.service.Name }}", "{{ .Roles.service.ConfigMap }}"]
+  mechanism_keywords: [regex, backtrack, rule]
+
+expected_signals:
+  - CPU throttling of the service pinned near 100% of its limit
+  - p99 latency up by an order of magnitude, queue depth up, then timeouts
+  - liveness probe failures and container restarts as the event loop starves
+  - "a config reload log line (rules.json, version 42) shortly before onset"
+  - the dependency's own latency and traffic stay normal

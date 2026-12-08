@@ -1,0 +1,54 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inference-api
+  namespace: inference
+  labels: { app: inference-api }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: inference-api }
+  template:
+    metadata:
+      labels: { app: inference-api }
+    spec:
+      containers:
+        - name: inference-api
+          image: inference-api:dev
+          imagePullPolicy: Never   # images come from `kind load`, not a registry
+          ports:
+            - { name: http, containerPort: 8000 }
+          env:
+            - { name: DEPENDENCY_URL, value: "https://feature-store.inference.svc.cluster.local:8443/features" }
+            - { name: DEPENDENCY_CA_FILE, value: /etc/dependency-ca/ca.crt }
+            - { name: CONFIG_DIR, value: /etc/inference-api }
+          volumeMounts:
+            - { name: config, mountPath: /etc/inference-api, readOnly: true }
+            - { name: dependency-ca, mountPath: /etc/dependency-ca, readOnly: true }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+      volumes:
+        - name: config
+          configMap: { name: inference-api-config }
+        - name: dependency-ca
+          secret: { secretName: inference-ca }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: inference-api
+  namespace: inference
+  labels: { app: inference-api }
+spec:
+  selector: { app: inference-api }
+  ports:
+    - { name: http, port: 8000, targetPort: http }

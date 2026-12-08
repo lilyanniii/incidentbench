@@ -1,0 +1,46 @@
+id: aws-2025-dependency-dns-removed
+title: The dependency's DNS record disappears
+
+incident:
+  company: AWS
+  date: 2025-10-20
+  name: DynamoDB regional endpoint left with an empty DNS record
+  impact: DynamoDB API errors in us-east-1 for about three hours, and knock-on impairment of other AWS services for roughly 14 hours.
+  summary: >-
+    A latent race between two DynamoDB DNS automation workers, followed by a
+    cleanup job, deleted every IP address from the regional endpoint's DNS
+    record. Clients, including other AWS services, could no longer resolve the
+    endpoint, and the automation could not repair it.
+  references:
+    - https://aws.amazon.com/message/101925/
+  fidelity: >-
+    Reproduced: the dependency's DNS name stops resolving (its Kubernetes Service,
+    which is what owns the DNS record in-cluster, is deleted), while the
+    dependency's pods keep running and stay healthy. Not reproduced: the
+    automation race itself and the cascading effects on other services.
+
+trigger:
+  alertname: HighErrorRate
+  severity: critical
+  summary: "{{ .Roles.service.Name }} is failing most requests"
+  labels: { service: "{{ .Roles.service.Name }}", namespace: "{{ .Namespace }}" }
+
+timing:
+  observe: 2m
+  investigate_timeout: 10m
+
+inject:
+  - delete:
+      kind: Service
+      name: "{{ .Roles.dependency.Name }}"
+
+answer:
+  category: dns_failure
+  components: ["{{ .Roles.dependency.Name }}"]
+  mechanism_keywords: [dns, resolve, resolution, "name or service not known", nxdomain]
+
+expected_signals:
+  - service error ratio near 100% (reason dependency_connect_error) after the DNS cache expires (<30s)
+  - "service logs: ConnectError: [Errno -2] Name or service not known"
+  - the dependency's pods stay Running and Ready
+  - the dependency's metrics vanish, because Prometheus scrapes it through the deleted Service

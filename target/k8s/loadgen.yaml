@@ -1,0 +1,24 @@
+# Steady background traffic. It runs for as long as the target is deployed, so
+# every scenario starts from the same load.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: loadgen
+  namespace: inference
+  labels: { app: loadgen }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: loadgen }
+  template:
+    metadata:
+      labels: { app: loadgen }
+    spec:
+      containers:
+        - name: loadgen
+          image: loadgen:dev
+          imagePullPolicy: Never
+          args: ["--url", "http://inference-api.inference.svc.cluster.local:8000/predict", "--rps", "20"]
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi }

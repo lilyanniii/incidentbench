@@ -1,0 +1,19 @@
+data:
+  rules.json: |
+    {
+      "version": 42,
+      "rules": [
+        {
+          "name": "sql-injection-basic",
+          "pattern": "(?i)union\\s+select|;\\s*drop\\s+table"
+        },
+        {
+          "name": "script-tag",
+          "pattern": "(?i)<script\\b"
+        },
+        {
+          "name": "xss-inline-js-assignment",
+          "pattern": "(?:(?:\"|'|\\]|\\}|\\\\|\\d|(?:nan|infinity|true|false|null|undefined|symbol|math)|`|-|\\+)+[)]*;?((?:\\s|-|~|!|\\{\\}|\\|\\||\\+)*.*(?:.*=.*)))"
+        }
+      ]
+    }

@@ -1,0 +1,67 @@
+# The reference target: what scenarios break and what contestants investigate.
+# The runner and the scenarios read every name from this file. To benchmark
+# against your own workload, write a file like this one (see docs/targets.md).
+name: inference-stack
+namespace: inference
+kube_context: kind-incidentbench
+prometheus_url: http://localhost:9090
+
+# Passed to contestants verbatim, the way a service catalog entry would read.
+description: >-
+  inference-api serves POST /predict. For each request it applies request filter
+  rules, fetches features from feature-store over HTTPS, runs a model and scores
+  the result. Its runtime config (filter rules, feature list, quota policy) is a
+  ConfigMap that it hot-reloads. feature-store is an internal dependency with
+  its own TLS certificate. Traffic is steady at about 20 requests per second.
+
+# What this target supports. Scenarios declare what they need with `requires`.
+capabilities:
+  - hot-reload-config     # inference-api reloads its ConfigMap without a restart
+  - tls-dependency        # inference-api calls feature-store over verified TLS
+  - chaos-mesh            # Chaos Mesh is installed for network faults
+
+workloads:
+  - name: inference-api
+    kind: Deployment
+    role: service
+    labels: { app: inference-api }
+    config_map: inference-api-config
+  - name: feature-store
+    kind: Deployment
+    role: dependency
+    labels: { app: feature-store }
+    secret: feature-store-tls
+  - name: loadgen
+    kind: Deployment
+    role: load
+    labels: { app: loadgen }
+    hidden: true            # not shown to contestants
+
+health:
+  stable_for: 60s
+  timeout: 10m
+  checks:
+    - name: traffic flowing
+      query: sum(rate(inference_requests_total{namespace="inference"}[1m]))
+      min: 10
+    - name: error ratio
+      query: (sum(rate(inference_requests_total{namespace="inference",status="error"}[1m])) or vector(0)) / sum(rate(inference_requests_total{namespace="inference"}[1m]))
+      max: 0.01
+    - name: p99 latency (s)
+      query: histogram_quantile(0.99, sum by (le) (rate(inference_request_latency_seconds_bucket{namespace="inference"}[1m])))
+      max: 0.6
+    - name: feature-store scraped
+      query: sum(up{namespace="inference",service="feature-store"})
+      min: 1
+
+# `incidentbench setup` creates these before the target is deployed.
+setup:
+  ca_secret: inference-ca
+  certificates:
+    - secret: feature-store-tls
+      expired_secret: feature-store-tls-expired
+      dns_names:
+        - feature-store
+        - feature-store.inference
+        - feature-store.inference.svc
+        - feature-store.inference.svc.cluster.local

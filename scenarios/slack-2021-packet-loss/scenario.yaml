@@ -1,0 +1,48 @@
+id: slack-2021-packet-loss
+title: Packet loss on the path to a backend saturates the service
+
+incident:
+  company: Slack
+  date: 2021-01-04
+  name: Overloaded cloud transit gateways drop packets on the first workday of the year
+  impact: Slack was unavailable or degraded for several hours on 2021-01-04.
+  summary: >-
+    Traffic rose sharply on the first working day of 2021. Transit gateways in
+    Slack's cloud provider did not scale fast enough and dropped packets between
+    Slack's web tier and its backends. The packet loss raised latency on backend
+    calls, which exhausted resources in the web tier, and Slack went down.
+  references:
+    - https://slack.engineering/slacks-outage-on-january-4th-2021/
+  fidelity: >-
+    Reproduced: heavy packet loss on the dependency's network path. Calls retry
+    at the TCP level and many hit the client timeout, the service's workers stay
+    busy, latency and queueing rise, and some requests fail, while the dependency
+    itself is healthy and fast. Not reproduced: the traffic surge and
+    autoscaling dynamics.
+
+requires: [chaos-mesh]
+
+trigger:
+  alertname: HighLatency
+  severity: warning
+  summary: p99 latency of {{ .Roles.service.Name }} is above 1s and some requests are failing
+  labels: { service: "{{ .Roles.service.Name }}", namespace: "{{ .Namespace }}" }
+
+timing:
+  observe: 3m
+  investigate_timeout: 10m
+
+inject:
+  - apply: loss.yaml
+
+answer:
+  category: network_degradation
+  components: ["{{ .Roles.dependency.Name }}", "{{ .Roles.service.Name }}"]
+  mechanism_keywords: [packet loss, loss, retransmi, network]
+
+expected_signals:
+  - client-side dependency latency up sharply; server-side dependency latency flat
+  - a fraction (not all) of requests fail, mostly with ConnectTimeout (lost SYNs outlast the 1s client timeout)
+  - "what tells it apart from a partition: many calls still succeed, so the dependency's own request rate drops but not to zero"
+  - queue depth and p99 latency rise; CPU does not
+  - no restarts; every pod stays Ready

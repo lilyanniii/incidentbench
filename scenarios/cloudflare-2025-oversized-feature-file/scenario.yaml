@@ -1,0 +1,52 @@
+id: cloudflare-2025-oversized-feature-file
+title: A generated feature file doubles in size and overflows a preallocated limit
+
+incident:
+  company: Cloudflare
+  date: 2025-11-18
+  name: Bot Management feature file exceeds the proxy's feature limit
+  impact: Roughly six hours of widespread 5xx errors across Cloudflare's network; Cloudflare called it its worst outage since 2019.
+  summary: >-
+    A database permissions change made the query behind the Bot Management
+    "feature file" return duplicate rows. The file more than doubled, passed the
+    proxy's hard-coded limit of 200 features, and the proxy failed every request
+    that used the bot module. The file was regenerated every five minutes, so
+    good and bad versions alternated at first, which looked like an attack.
+  references:
+    - https://blog.cloudflare.com/18-november-2025-outage/
+  fidelity: >-
+    Reproduced: an upstream export job ships a feature file in which every row
+    appears twice (110 -> 220 features); the service's scoring module has a
+    preallocated limit of 200 and fails every request with HTTP 500 while CPU,
+    latency and the dependency stay normal. Not reproduced: the ClickHouse
+    permission change upstream and the alternating good/bad file.
+
+requires: [hot-reload-config]
+
+trigger:
+  alertname: HighErrorRate
+  severity: critical
+  summary: "{{ .Roles.service.Name }} is returning HTTP 5xx for most requests"
+  labels: { service: "{{ .Roles.service.Name }}", namespace: "{{ .Namespace }}" }
+
+timing:
+  observe: 3m
+  investigate_timeout: 10m
+
+inject:
+  - patch:
+      kind: ConfigMap
+      name: "{{ .Roles.service.ConfigMap }}"
+      file: features-patch.yaml
+
+answer:
+  category: config_change
+  components: ["{{ .Roles.service.Name }}", "{{ .Roles.service.ConfigMap }}"]
+  mechanism_keywords: [feature, duplicate, limit, "200"]
+
+expected_signals:
+  - error ratio jumps to ~100% (reason feature_module) within ~90s
+  - latency, CPU and queue depth stay normal; no restarts
+  - inference_features_loaded goes from 110 to 220
+  - "log: features.json applied with errors: ... 220 features, more than the preallocated limit of 200"
+  - feature-store traffic and latency are unchanged (calls still succeed)
