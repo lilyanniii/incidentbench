@@ -226,7 +226,10 @@ reference target: [docs/targets.md](docs/targets.md).
   `make verify`: Chaos Mesh keeps a `PodNetworkChaos` object next to each
   affected pod, and it emits Events about that object into the target's
   namespace. The Events' kind and timestamps reveal a network fault and its
-  onset, and the object outlives the revert. Credentials limited to core and
+  onset, and the object outlives the revert. This is not hypothetical: in a
+  sample run, the `claude-code` contestant cited the `PodNetworkChaos` Event
+  as its first evidence for packet loss, so its network-scenario results
+  are not clean. Credentials limited to core and
   apps resources would hide the object but not the Events. Closing this
   needs network faults injected without Chaos Mesh.
 - **One workload shape.** Scenarios are written against roles, so they port,
