@@ -251,8 +251,9 @@ func (r *Runner) BuildRequest(t scenario.Trigger, start, end, deadline time.Time
 
 // ---------- inject / revert ----------
 
-// Refs lists every object the scenario's inject steps touch, so they can be
-// snapshotted first.
+// refs lists every object the scenario's inject steps touch, so they can be
+// snapshotted first. TestEveryStepKindIsSnapshotted keeps it in step with
+// scenario.Step.
 func (r *Runner) refs(s *scenario.Scenario) ([]kube.Ref, error) {
 	var out []kube.Ref
 	for _, st := range s.Inject {
@@ -277,6 +278,9 @@ func (r *Runner) refs(s *scenario.Scenario) ([]kube.Ref, error) {
 			out = append(out, toRef(st.Copy.To))
 		case st.Restart != nil:
 			out = append(out, toRef(*st.Restart))
+		default:
+			// A step the snapshot misses is a step Revert cannot undo.
+			return nil, fmt.Errorf("refs: step kind %q is not handled", st.Kind())
 		}
 	}
 	return out, nil
@@ -340,6 +344,8 @@ func (r *Runner) runSteps(ctx context.Context, s *scenario.Scenario, steps []sce
 			err = r.Kube.Copy(ctx, toRef(st.Copy.From), toRef(st.Copy.To), st.Copy.Fields)
 		case st.Restart != nil:
 			err = r.Kube.Restart(ctx, toRef(*st.Restart))
+		default:
+			err = fmt.Errorf("step kind %q is not handled", st.Kind())
 		}
 		if err != nil {
 			return fmt.Errorf("step %d (%s): %w", i+1, st.Kind(), err)
