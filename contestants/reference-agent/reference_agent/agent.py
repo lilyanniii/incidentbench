@@ -15,6 +15,7 @@ from typing import Any
 
 import anthropic
 
+from .brief import build_brief
 from .tools import TOOL_SPECS, Tools, submit_spec
 
 MODEL = os.getenv("REFERENCE_AGENT_MODEL", "claude-opus-5-5")
@@ -39,24 +40,6 @@ Work like an experienced engineer:
 - An alert is not proof that something is wrong. If the window looks healthy, say no_fault.
 
 Be efficient: prefer aggregated PromQL, filter logs with grep, and stop once the evidence is conclusive. Finish by calling submit_diagnosis exactly once. Cite evidence you actually observed, with the exact PromQL for metric evidence."""
-
-
-def build_brief(req: dict[str, Any]) -> str:
-    env, trig = req["environment"], req["trigger"]
-    workloads = "\n".join(f"- {w['kind']} {w['name']} (role: {w['role']}, selector {w['selector']})" for w in env["workloads"])
-    cats = "\n".join(f"- {c['id']}: {c['description']}" for c in req["categories"])
-    return f"""Alert {trig['alertname']} ({trig.get('severity', '')}) fired at {trig['fired_at']}:
-{trig['summary']}
-
-Namespace: {env['namespace']}
-About the system: {env.get('description', '')}
-Workloads:
-{workloads}
-
-Investigate the window {req['window']['start']} to {req['window']['end']}. The incident may still be ongoing; you have until {req['deadline']}.
-
-Pick the root-cause category from this list:
-{cats}"""
 
 
 class Agent:
