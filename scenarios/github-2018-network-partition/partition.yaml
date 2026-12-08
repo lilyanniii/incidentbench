@@ -2,6 +2,7 @@ apiVersion: chaos-mesh.org/v1alpha1
 kind: NetworkChaos
 metadata:
   name: bench-partition
+  namespace: "{{ .ChaosNamespace }}"   # out of sight of the namespace under investigation
 spec:
   action: partition
   mode: all

@@ -16,6 +16,13 @@ To point IncidentBench at a different workload:
      traffic flowing, low error ratio, sane latency.
    - `capabilities`: what your workload supports. A scenario that `requires`
      a capability your target lacks fails validation instead of running badly.
+   - `signals`: named PromQL that scenario checks build on, such as
+     `error_ratio` and `dependency_served_rate`. Copy the reference target's
+     list and rewrite each expression for your metrics. `incidentbench
+     validate` names any signal a scenario needs and your file lacks.
+   - `chaos_namespace`: where Chaos Mesh is installed, if it is. Network
+     scenarios put their experiments there, out of the namespace contestants
+     investigate.
 2. **Point `bench.yaml` at it** with `target: path/to/your-target.yaml`.
 3. **Run `incidentbench validate`.** It renders every scenario against your
    target and tells you what's missing.

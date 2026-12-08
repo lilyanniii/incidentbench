@@ -48,3 +48,18 @@ expected_signals:
   - "what tells it apart from a partition: the Service's selector no longer matches the pods' labels"
   - the dependency's Service still exists, but its Endpoints/EndpointSlice is empty
   - the dependency's pods are Running and Ready; its metrics vanish (scraped through the Service)
+
+# Run by `incidentbench verify` at the end of the observe period.
+checks:
+  - name: nearly every request fails
+    query: '{{ .Signals.error_ratio }}'
+    min: 0.8
+  - name: dependency receives no traffic
+    query: '{{ .Signals.dependency_served_rate }}'
+    max: 0.5
+  - name: dependency no longer scraped (its Service selects nothing)
+    query: '{{ .Signals.dependency_scraped }}'
+    max: 0
+  - name: dependency pods still ready
+    query: '{{ .Signals.dependency_ready_pods }}'
+    min: 1

@@ -1,0 +1,63 @@
+id: slack-2021-light-packet-loss
+title: Light packet loss on the path to a backend fails a small share of requests
+
+incident:
+  company: Slack
+  date: 2021-01-04
+  name: Overloaded cloud transit gateways drop packets on the first workday of the year
+  impact: Slack was unavailable or degraded for several hours on 2021-01-04.
+  summary: >-
+    Traffic rose sharply on the first working day of 2021. Transit gateways in
+    Slack's cloud provider did not scale fast enough and dropped packets between
+    Slack's web tier and its backends. The packet loss raised latency on backend
+    calls, which exhausted resources in the web tier, and Slack went down.
+  references:
+    - https://slack.engineering/slacks-outage-on-january-4th-2021/
+  fidelity: >-
+    A severity variant of slack-2021-packet-loss: 10% loss instead of 35%. It
+    reproduces the early, mild stage of the incident, before loss was heavy
+    enough to take the service down. Most requests still succeed, so the
+    evidence is thinner and easier to dismiss as noise. Not reproduced: the
+    traffic surge and autoscaling dynamics.
+
+requires: [chaos-mesh]
+
+trigger:
+  alertname: ElevatedErrorRate
+  severity: warning
+  summary: "{{ .Roles.service.Name }} error ratio is above its 1% objective"
+  labels: { service: "{{ .Roles.service.Name }}", namespace: "{{ .Namespace }}" }
+
+timing:
+  observe: 3m
+  investigate_timeout: 10m
+
+inject:
+  - apply: loss.yaml
+
+answer:
+  category: network_degradation
+  components: ["{{ .Roles.dependency.Name }}", "{{ .Roles.service.Name }}"]
+  mechanism_keywords: [packet loss, loss, retransmi, network]
+
+expected_signals:
+  - "a small share of requests fail (inferred about 10%: a lost SYN-ACK outlasts the 1s client timeout), mostly dependency_connect_timeout"
+  - client-side dependency latency rises in the tail; server-side dependency latency stays flat
+  - the dependency's own request rate dips slightly, nowhere near zero
+  - CPU, queue depth and restarts unchanged
+
+# Run by `incidentbench verify` at the end of the observe period.
+checks:
+  - name: a small share of requests fail
+    query: '{{ .Signals.error_ratio }}'
+    min: 0.01
+    max: 0.5
+  - name: dependency traffic barely dips
+    query: '{{ .Signals.dependency_served_rate }}'
+    min: 5
+  - name: dependency's own latency normal
+    query: '{{ .Signals.dependency_p99 }}'
+    max: 0.25
+  - name: no restarts
+    query: '{{ .Signals.service_restarts_3m }}'
+    max: 0

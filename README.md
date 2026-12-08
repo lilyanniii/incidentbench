@@ -44,6 +44,16 @@ $ make bench CONTESTANTS=rules-baseline,my-agent RUNS=3
 | `epic-2021-expired-certificate` | [Epic Games, 2021-04-06](https://www.epicgames.com/site/en-US/expiration-date-4-6-2021) | An internal service's TLS certificate expires | `certificate_expired` |
 | `control-no-fault` | — | Nothing. A false alarm, to measure false positives | `no_fault` |
 
+Variants of the same mechanisms, and controls with something to blame:
+
+| Scenario | Based on | What's different | Expected answer |
+|---|---|---|---|
+| `slack-2021-light-packet-loss` | Slack, 2021-01-04 | 10% loss instead of 35%: most requests still succeed | `network_degradation` |
+| `github-2018-partition-one-replica` | GitHub, 2018-10-21 | Only one service replica is cut off; overall errors look like packet loss | `network_partition` |
+| `slack-2021-packet-loss-after-config-push` | Slack, 2021-01-04 | A harmless config push lands at the same moment as the loss | `network_degradation` |
+| `control-benign-config-push` | — | A harmless rule-file change, then a false alarm | `no_fault` |
+| `control-routine-rollout` | — | A routine rolling restart, then a false alarm | `no_fault` |
+
 Three scenarios share `config_change` on purpose: most real outages start with
 a change, and finding *which* change, from very different symptoms (CPU, 5xx,
 crash loop), is the core skill. Several pairs are deliberately confusable:
@@ -92,7 +102,7 @@ make up          # kind cluster, Prometheus, Chaos Mesh, the target workload (~6
 make health      # should print "healthy" about a minute after up finishes
 make scenarios   # list what's available
 
-# The no-LLM baseline: no API key needed. A full pass takes ~80 minutes.
+# The no-LLM baseline: no API key needed. A full pass takes about two hours.
 make bench CONTESTANTS=rules-baseline
 
 # One scenario, three runs:
@@ -177,7 +187,9 @@ separately.
 A scenario is a folder with a `scenario.yaml`: the incident and its
 postmortem link, the symptom-only alert, inject steps (`apply`, `patch`,
 `delete`, `copy`, `restart`), and the answer. Revert is automatic: the runner
-snapshots everything the steps touch and restores it afterwards. See
+snapshots everything the steps touch and restores it afterwards. Each scenario
+also lists `checks`, and `make verify` injects it with no contestants and
+proves it leaves that evidence. See
 [docs/scenarios.md](docs/scenarios.md). Your own workload instead of the
 reference target: [docs/targets.md](docs/targets.md).
 
@@ -197,11 +209,18 @@ reference target: [docs/targets.md](docs/targets.md).
 
 - **Mechanisms, not outages.** A 2-replica service on kind is not Cloudflare's
   edge. Each scenario's `fidelity` note says what's left out.
-- **Small N.** Nine scenarios, a few runs each. Report counts, not just
+- **Small N.** Fourteen scenarios, a few runs each. Report counts, not just
   percentages.
 - **The answers are in the repo.** A contestant could cheat by reading
   `scenarios/`. The benchmark relies on the fair-play rules in
   [docs/protocol.md](docs/protocol.md), as most benchmarks do.
+- **Contestants get the bench's own credentials.** The runner records its
+  writes under kubectl's field managers and keeps Chaos Mesh experiments out
+  of the target's namespace, so ordinary objects and events there don't name
+  the fault. A contestant can still find it two ways: by reading the
+  `chaos-mesh` namespace, or by listing the `PodNetworkChaos` objects Chaos
+  Mesh keeps next to each affected pod. Credentials limited to the target's
+  core and apps resources would close both.
 - **One workload shape.** Scenarios are written against roles, so they port,
   but every target needs its own health checks and capabilities.
 

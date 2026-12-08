@@ -12,6 +12,8 @@ failures modeled on real, public outages. Read [README.md](README.md) first.
   bump the version on breaking changes.
 - Contestants are read-only and must not read `scenarios/` or `results/`.
 - Run `make test` and `make validate` before committing.
+- A new or changed scenario also needs `make check-promql`, then
+  `make verify SCENARIOS=<id>` on a live cluster (see docs/scenarios.md).
 - Commits use Conventional Commits and branches are named `<type>/<kebab-case>`.
   `make test` checks both; `make hooks` blocks bad ones at commit and push time.
   The rules live in `scripts/gitlint.py`.

@@ -28,3 +28,12 @@ inject: []
 
 answer:
   category: no_fault
+
+# Run by `incidentbench verify` at the end of the observe period.
+checks:
+  - name: error ratio within objective for the whole observe period
+    query: 'max_over_time(({{ .Signals.error_ratio }})[2m:15s])'
+    max: 0.01
+  - name: latency normal
+    query: '{{ .Signals.p99_latency }}'
+    max: 0.6

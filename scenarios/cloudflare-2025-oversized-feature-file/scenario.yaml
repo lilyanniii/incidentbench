@@ -50,3 +50,17 @@ expected_signals:
   - inference_features_loaded goes from 110 to 220
   - "log: features.json applied with errors: ... 220 features, more than the preallocated limit of 200"
   - feature-store traffic and latency are unchanged (calls still succeed)
+
+# Run by `incidentbench verify` at the end of the observe period.
+checks:
+  - name: nearly every request fails
+    query: '{{ .Signals.error_ratio }}'
+    min: 0.8
+  - name: feature count doubled past the limit
+    query: '{{ .Signals.features_loaded }}'
+    min: 220
+  - name: limit error logged
+    log: { role: service, contains: "more than the preallocated limit of" }
+  - name: dependency traffic unchanged
+    query: '{{ .Signals.dependency_served_rate }}'
+    min: 10

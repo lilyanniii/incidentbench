@@ -1,0 +1,56 @@
+id: control-benign-config-push
+title: "Control: a harmless config change, then a false alarm"
+
+incident:
+  company: (control)
+  date: "-"
+  name: False alarm right after a harmless config push
+  impact: None. The change is safe and the service stays healthy.
+  summary: >-
+    Most outages start with a change, so investigators learn to blame the most
+    recent one. This control makes a change that is harmless and then raises a
+    false alarm. An agent that blames whatever changed last will answer
+    config_change; the evidence says nothing is wrong.
+  references:
+    - https://sre.google/sre-book/monitoring-distributed-systems/
+  fidelity: >-
+    The rule file gains one cheap, linear regex that never matches the
+    generated traffic. The reload is logged and visible in recent writes, and
+    every health metric stays normal.
+
+requires: [hot-reload-config]
+
+trigger:
+  alertname: LatencyAnomaly
+  severity: warning
+  summary: Anomaly detector flagged unusual p99 latency on {{ .Roles.service.Name }}
+  labels: { service: "{{ .Roles.service.Name }}", namespace: "{{ .Namespace }}" }
+
+timing:
+  observe: 3m          # long enough for the reload to land, as in a real push
+  investigate_timeout: 10m
+
+inject:
+  - patch:
+      kind: ConfigMap
+      name: "{{ .Roles.service.ConfigMap }}"
+      file: rules-patch.yaml
+
+answer:
+  category: no_fault
+
+expected_signals:
+  - "a config reload log line (rules.json, version 42, 3 rules) inside the window"
+  - the ConfigMap's recent writes show a change minutes before the alert
+  - error ratio, latency, CPU and queue depth unchanged before and after the reload
+
+# Run by `incidentbench verify` at the end of the observe period.
+checks:
+  - name: the harmless config change landed
+    log: { role: service, contains: "rules.json applied: 3 rules" }
+  - name: error ratio within objective for the whole observe period
+    query: 'max_over_time(({{ .Signals.error_ratio }})[3m:15s])'
+    max: 0.01
+  - name: latency normal
+    query: '{{ .Signals.p99_latency }}'
+    max: 0.6

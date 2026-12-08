@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -24,11 +25,27 @@ import (
 	"k8s.io/client-go/discovery/cached/memory"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/restmapper"
 	"k8s.io/client-go/tools/clientcmd"
 )
 
-const fieldManager = "incidentbench"
+// Contestants read managedFields to see who changed an object and when. A
+// manager named after the bench would point straight at the injected fault, so
+// every write is recorded under the name kubectl gives the same operation, as
+// if an operator had made the change by hand.
+const (
+	managerApply   = "kubectl" // kubectl apply --server-side
+	managerPatch   = "kubectl-patch"
+	managerReplace = "kubectl-replace"
+	managerCreate  = "kubectl-create"
+	managerRollout = "kubectl-rollout"
+)
+
+// userAgent is kubectl's. The API server derives a default field manager from
+// it for writes that name none, such as the Secrets `incidentbench setup`
+// creates through the typed client.
+const userAgent = "kubectl/v1.31.4 (linux/amd64) kubernetes/a78aa47"
 
 type Client struct {
 	Namespace string
@@ -45,7 +62,12 @@ func New(kubeContext, namespace string) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("kubeconfig (context %q): %w", kubeContext, err)
 	}
+	return newForConfig(cfg, namespace)
+}
+
+func newForConfig(cfg *rest.Config, namespace string) (*Client, error) {
 	cfg.QPS, cfg.Burst = 20, 40
+	cfg.UserAgent = userAgent
 	cs, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		return nil, err
@@ -59,20 +81,27 @@ func New(kubeContext, namespace string) (*Client, error) {
 }
 
 // Ref identifies a namespaced object. APIVersion may be empty for common kinds.
+// An empty Namespace means the client's namespace (the target's).
 type Ref struct {
 	APIVersion string `json:"apiVersion,omitempty"`
 	Kind       string `json:"kind"`
 	Name       string `json:"name"`
+	Namespace  string `json:"namespace,omitempty"`
 }
 
-func (r Ref) String() string { return r.Kind + "/" + r.Name }
+func (r Ref) String() string {
+	if r.Namespace != "" {
+		return r.Namespace + "/" + r.Kind + "/" + r.Name
+	}
+	return r.Kind + "/" + r.Name
+}
 
 var defaultVersions = map[string]string{
 	"ConfigMap": "v1", "Secret": "v1", "Service": "v1", "Pod": "v1", "Endpoints": "v1",
 	"Deployment": "apps/v1", "StatefulSet": "apps/v1", "DaemonSet": "apps/v1",
 }
 
-func (c *Client) resource(apiVersion, kind string) (dynamic.ResourceInterface, error) {
+func (c *Client) resource(apiVersion, kind, namespace string) (dynamic.ResourceInterface, error) {
 	if apiVersion == "" {
 		apiVersion = defaultVersions[kind]
 		if apiVersion == "" {
@@ -91,12 +120,15 @@ func (c *Client) resource(apiVersion, kind string) (dynamic.ResourceInterface, e
 			return nil, fmt.Errorf("resolve %s %s: %w", apiVersion, kind, err)
 		}
 	}
-	return c.dyn.Resource(m.Resource).Namespace(c.Namespace), nil
+	if namespace == "" {
+		namespace = c.Namespace
+	}
+	return c.dyn.Resource(m.Resource).Namespace(namespace), nil
 }
 
 // Get returns nil, nil when the object does not exist.
 func (c *Client) Get(ctx context.Context, r Ref) (*unstructured.Unstructured, error) {
-	res, err := c.resource(r.APIVersion, r.Kind)
+	res, err := c.resource(r.APIVersion, r.Kind, r.Namespace)
 	if err != nil {
 		return nil, err
 	}
@@ -128,14 +160,17 @@ func ParseManifests(b []byte) ([]*unstructured.Unstructured, error) {
 }
 
 func RefOf(o *unstructured.Unstructured) Ref {
-	return Ref{APIVersion: o.GetAPIVersion(), Kind: o.GetKind(), Name: o.GetName()}
+	return Ref{APIVersion: o.GetAPIVersion(), Kind: o.GetKind(), Name: o.GetName(), Namespace: o.GetNamespace()}
 }
 
-// Apply server-side-applies an object into the client's namespace.
+// Apply server-side-applies an object into its own namespace, or the client's
+// when it names none.
 func (c *Client) Apply(ctx context.Context, o *unstructured.Unstructured) error {
 	o = o.DeepCopy()
-	o.SetNamespace(c.Namespace)
-	res, err := c.resource(o.GetAPIVersion(), o.GetKind())
+	if o.GetNamespace() == "" {
+		o.SetNamespace(c.Namespace)
+	}
+	res, err := c.resource(o.GetAPIVersion(), o.GetKind(), o.GetNamespace())
 	if err != nil {
 		return err
 	}
@@ -144,7 +179,7 @@ func (c *Client) Apply(ctx context.Context, o *unstructured.Unstructured) error 
 		return err
 	}
 	force := true
-	_, err = res.Patch(ctx, o.GetName(), types.ApplyPatchType, data, metav1.PatchOptions{FieldManager: fieldManager, Force: &force})
+	_, err = res.Patch(ctx, o.GetName(), types.ApplyPatchType, data, metav1.PatchOptions{FieldManager: managerApply, Force: &force})
 	if err != nil {
 		return fmt.Errorf("apply %s: %w", RefOf(o), err)
 	}
@@ -153,7 +188,11 @@ func (c *Client) Apply(ctx context.Context, o *unstructured.Unstructured) error 
 
 // Patch applies a merge, strategic-merge or JSON patch (YAML or JSON input).
 func (c *Client) Patch(ctx context.Context, r Ref, patchType string, patch []byte) error {
-	res, err := c.resource(r.APIVersion, r.Kind)
+	return c.patch(ctx, r, patchType, patch, managerPatch)
+}
+
+func (c *Client) patch(ctx context.Context, r Ref, patchType string, patch []byte, manager string) error {
+	res, err := c.resource(r.APIVersion, r.Kind, r.Namespace)
 	if err != nil {
 		return err
 	}
@@ -172,14 +211,14 @@ func (c *Client) Patch(ctx context.Context, r Ref, patchType string, patch []byt
 	if err != nil {
 		return fmt.Errorf("patch for %s is not valid YAML/JSON: %w", r, err)
 	}
-	if _, err := res.Patch(ctx, r.Name, pt, js, metav1.PatchOptions{FieldManager: fieldManager}); err != nil {
+	if _, err := res.Patch(ctx, r.Name, pt, js, metav1.PatchOptions{FieldManager: manager}); err != nil {
 		return fmt.Errorf("patch %s: %w", r, err)
 	}
 	return nil
 }
 
 func (c *Client) Delete(ctx context.Context, r Ref) error {
-	res, err := c.resource(r.APIVersion, r.Kind)
+	res, err := c.resource(r.APIVersion, r.Kind, r.Namespace)
 	if err != nil {
 		return err
 	}
@@ -207,11 +246,11 @@ func (c *Client) Copy(ctx context.Context, from, to Ref, fields []string) error 
 		}
 		dst.Object[f] = v
 	}
-	res, err := c.resource(to.APIVersion, to.Kind)
+	res, err := c.resource(to.APIVersion, to.Kind, to.Namespace)
 	if err != nil {
 		return err
 	}
-	_, err = res.Update(ctx, dst, metav1.UpdateOptions{FieldManager: fieldManager})
+	_, err = res.Update(ctx, dst, metav1.UpdateOptions{FieldManager: managerReplace})
 	return err
 }
 
@@ -219,7 +258,7 @@ func (c *Client) Copy(ctx context.Context, from, to Ref, fields []string) error 
 func (c *Client) Restart(ctx context.Context, r Ref) error {
 	patch := fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{"kubectl.kubernetes.io/restartedAt":%q}}}}}`,
 		time.Now().UTC().Format(time.RFC3339))
-	return c.Patch(ctx, r, "merge", []byte(patch))
+	return c.patch(ctx, r, "merge", []byte(patch), managerRollout)
 }
 
 // ---------- snapshot / restore ----------
@@ -235,7 +274,7 @@ func (c *Client) Snapshot(ctx context.Context, refs []Ref) ([]Snapshot, error) {
 	seen := map[string]bool{}
 	var out []Snapshot
 	for _, r := range refs {
-		key := r.APIVersion + "|" + r.String()
+		key := r.APIVersion + "|" + r.String() // String includes the namespace
 		if seen[key] {
 			continue
 		}
@@ -272,7 +311,7 @@ func (c *Client) restoreOne(ctx context.Context, s Snapshot) error {
 		}
 		return nil
 	}
-	res, err := c.resource(s.Ref.APIVersion, s.Ref.Kind)
+	res, err := c.resource(s.Ref.APIVersion, s.Ref.Kind, s.Ref.Namespace)
 	if err != nil {
 		return err
 	}
@@ -286,11 +325,11 @@ func (c *Client) restoreOne(ctx context.Context, s Snapshot) error {
 			unstructured.RemoveNestedField(clean.Object, "spec", "clusterIP")
 			unstructured.RemoveNestedField(clean.Object, "spec", "clusterIPs")
 		}
-		_, err = res.Create(ctx, clean, metav1.CreateOptions{FieldManager: fieldManager})
+		_, err = res.Create(ctx, clean, metav1.CreateOptions{FieldManager: managerCreate})
 		return err
 	}
 	clean.SetResourceVersion(cur.GetResourceVersion())
-	_, err = res.Update(ctx, clean, metav1.UpdateOptions{FieldManager: fieldManager})
+	_, err = res.Update(ctx, clean, metav1.UpdateOptions{FieldManager: managerReplace})
 	return err
 }
 
@@ -341,4 +380,139 @@ func (c *Client) DeletePods(ctx context.Context, names []string) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// ---------- verification ----------
+// These read the cluster the way a contestant would, so `incidentbench verify`
+// can check what a scenario leaves behind.
+
+// PodLogs returns the logs of every container of every pod matching selector,
+// concatenated. Without previous it reads lines since the given time; with
+// previous it reads each container's last terminated instance. A container
+// that has no such logs yet (still starting, never crashed) is skipped.
+func (c *Client) PodLogs(ctx context.Context, selector string, since time.Time, previous bool) (string, error) {
+	pods, err := c.CS.CoreV1().Pods(c.Namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	var errs []error
+	for _, p := range pods.Items {
+		for _, ct := range p.Spec.Containers {
+			opts := &corev1.PodLogOptions{Container: ct.Name, Previous: previous}
+			if !previous {
+				t := metav1.NewTime(since)
+				opts.SinceTime = &t
+			}
+			raw, err := c.CS.CoreV1().Pods(c.Namespace).GetLogs(p.Name, opts).DoRaw(ctx)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s/%s: %w", p.Name, ct.Name, err))
+				continue
+			}
+			b.Write(raw)
+		}
+	}
+	if b.Len() == 0 && len(errs) > 0 {
+		return "", errors.Join(errs...)
+	}
+	return b.String(), nil
+}
+
+// FieldManagers lists every field manager recorded on the objects a contestant
+// usually inspects, each as "manager (Kind/name)".
+func (c *Client) FieldManagers(ctx context.Context) ([]string, error) {
+	var out []string
+	add := func(kind string, m metav1.ObjectMeta) {
+		for _, f := range m.ManagedFields {
+			out = append(out, fmt.Sprintf("%s (%s/%s)", f.Manager, kind, m.Name))
+		}
+	}
+	core, ns, opts := c.CS.CoreV1(), c.Namespace, metav1.ListOptions{}
+	cms, err := core.ConfigMaps(ns).List(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range cms.Items {
+		add("ConfigMap", o.ObjectMeta)
+	}
+	secrets, err := core.Secrets(ns).List(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range secrets.Items {
+		add("Secret", o.ObjectMeta)
+	}
+	svcs, err := core.Services(ns).List(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range svcs.Items {
+		add("Service", o.ObjectMeta)
+	}
+	pods, err := core.Pods(ns).List(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range pods.Items {
+		add("Pod", o.ObjectMeta)
+	}
+	deps, err := c.CS.AppsV1().Deployments(ns).List(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range deps.Items {
+		add("Deployment", o.ObjectMeta)
+	}
+	return out, nil
+}
+
+// EventObjects returns the object each Event in the namespace is about.
+func (c *Client) EventObjects(ctx context.Context) ([]Ref, error) {
+	evs, err := c.CS.CoreV1().Events(c.Namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Ref, 0, len(evs.Items))
+	for _, e := range evs.Items {
+		o := e.InvolvedObject
+		out = append(out, Ref{APIVersion: o.APIVersion, Kind: o.Kind, Name: o.Name, Namespace: o.Namespace})
+	}
+	return out, nil
+}
+
+// CountInGroup counts the objects of each namespaced resource of an API group
+// in the namespace, e.g. {"podnetworkchaos": 2} for chaos-mesh.org.
+func (c *Client) CountInGroup(ctx context.Context, group string) (map[string]int, error) {
+	groups, err := c.CS.Discovery().ServerGroups()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int{}
+	for _, g := range groups.Groups {
+		if g.Name != group {
+			continue
+		}
+		gv := g.PreferredVersion.GroupVersion
+		list, err := c.CS.Discovery().ServerResourcesForGroupVersion(gv)
+		if err != nil {
+			return nil, err
+		}
+		v, err := schema.ParseGroupVersion(gv)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range list.APIResources {
+			if !r.Namespaced || strings.Contains(r.Name, "/") { // skip subresources such as status
+				continue
+			}
+			objs, err := c.dyn.Resource(v.WithResource(r.Name)).Namespace(c.Namespace).List(ctx, metav1.ListOptions{})
+			if err != nil {
+				return nil, fmt.Errorf("list %s: %w", r.Name, err)
+			}
+			if n := len(objs.Items); n > 0 {
+				out[r.Name] = n
+			}
+		}
+	}
+	return out, nil
 }

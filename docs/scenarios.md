@@ -59,6 +59,13 @@ answer:
 
 expected_signals:                        # for humans and reviewers
   - "service logs: Name or service not known"
+
+checks:                                  # the same evidence, as tests (required)
+  - name: dependency no longer scraped
+    query: '{{ .Signals.dependency_scraped }}'   # named PromQL from target.yaml
+    max: 0
+  - name: crash reason logged
+    log: { role: service, contains: "exiting", previous: true }
 ```
 
 ## Step types
@@ -73,6 +80,11 @@ expected_signals:                        # for humans and reviewers
 
 Objects live in the target's namespace. For kinds other than ConfigMap,
 Secret, Service, Pod and the apps/v1 workloads, add `apiVersion`.
+
+Put fault-injection objects such as Chaos Mesh experiments in
+`namespace: "{{ .ChaosNamespace }}"`. Contestants investigate the target's
+namespace, and an experiment there, or the events it emits, would give the
+answer away. A manifest that names any other namespace fails to load.
 
 ## Revert is automatic
 
@@ -92,6 +104,7 @@ target before use:
 | Expression | Value (reference target) |
 |---|---|
 | `{{ .Namespace }}` | `inference` |
+| `{{ .ChaosNamespace }}` | `chaos-mesh` (an error if the target sets no `chaos_namespace`) |
 | `{{ .Roles.service.Name }}` | `inference-api` |
 | `{{ .Roles.service.ConfigMap }}` | `inference-api-config` |
 | `{{ .Roles.dependency.Name }}` | `feature-store` |
@@ -101,24 +114,46 @@ target before use:
 Referring to a role or field the target doesn't define is an error at load
 time, not a silent empty string.
 
+## Checks
+
+Every scenario lists `checks`: the evidence it must leave, as tests. A check
+is either PromQL that must land within `min` and/or `max`, or a substring
+that a role's pod logs must contain (`previous: true` reads the last crashed
+container). Checks are evaluated once, at the end of the observe period.
+
+Write queries with the target's named signals (`{{ .Signals.error_ratio }}`),
+not its metric names, so the scenario ports to other targets. A scenario that
+uses a signal the target lacks fails to load. Add new signals to the target
+file. Wrap a signal in `max_over_time((...)[2m:15s])` to check that something
+held for the whole observe period, not just at its end.
+
 ## Developing a scenario
 
 ```bash
 make validate                         # parses and renders every scenario
+make check-promql                     # parses every PromQL check with promtool (Docker, no cluster)
 make inject SCENARIO=my-new-scenario  # hold it open; watch Grafana (localhost:3000)
                                       # Ctrl-C reverts
-make bench CONTESTANTS=rules-baseline SCENARIOS=my-new-scenario
+make verify SCENARIOS=my-new-scenario # inject 3 times with no contestants; run every check
 ```
 
-Before opening a PR, run it at least three times and check:
+`make verify` is the bar for a new or changed scenario. Each run waits for a
+healthy baseline, injects, lets the fault develop, and then checks:
 
-- **The signature is repeatable.** The same signals move in the same
-  direction every run. Write them in `expected_signals`.
-- **It's distinguishable.** Note which signals stay flat. Those usually tell
-  your scenario apart from a similar one (for example, client-side dependency
-  latency rises under both CPU starvation and network delay; the dependency's
-  own server-side latency doesn't).
-- **It recovers.** `make health` passes within a couple of minutes of revert.
+- **The scenario's own checks.** The same signals move the same way every
+  run. Include the signals that stay flat: they usually tell your scenario
+  apart from a similar one (client-side dependency latency rises under both
+  CPU starvation and network delay; the dependency's own latency doesn't).
+- **No leaks.** No field manager in the target's namespace names the bench,
+  and no Event there is about a fault object kept in the chaos namespace. A
+  `WARN` line reports fault objects a contestant could still list with broader
+  permissions; see the README's limits.
+- **It recovers.** The target is healthy again within 5 minutes of revert.
+
+It ends with a per-scenario summary and exits non-zero if any run failed.
+`STABLE=2m` shortens the healthy wait before each injection, which makes a
+run take about 6 minutes instead of 9; the signals checked all come after
+injection.
 
 ## Lessons from the existing scenarios
 

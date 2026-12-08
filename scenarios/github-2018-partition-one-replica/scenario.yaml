@@ -1,0 +1,65 @@
+id: github-2018-partition-one-replica
+title: A network partition cuts one replica of the service off from its dependency
+
+incident:
+  company: GitHub
+  date: 2018-10-21
+  name: 43-second partition between the East Coast hub and data center
+  impact: 24 hours and 11 minutes of degraded service, including stale data, delayed webhooks and Pages builds.
+  summary: >-
+    Routine replacement of failing 100G optical equipment cut connectivity
+    between GitHub's US East Coast network hub and its primary East Coast data
+    center for 43 seconds. MySQL orchestration failed writes over to the West
+    Coast in response, leaving the two sites with inconsistent data that took
+    a day to reconcile.
+  references:
+    - https://github.blog/news-insights/company-news/oct21-post-incident-analysis/
+  fidelity: >-
+    A variant of github-2018-network-partition in which only one of the
+    service's replicas loses its path to the dependency, as one site did in the
+    real incident while others kept working. Overall about half of requests
+    fail, which looks like packet loss until errors are broken down by pod. Not
+    reproduced: the database failover and split-brain; the partition lasts
+    until reverted.
+
+requires: [chaos-mesh]
+
+trigger:
+  alertname: HighErrorRate
+  severity: critical
+  summary: "{{ .Roles.service.Name }} is failing a large share of requests"
+  labels: { service: "{{ .Roles.service.Name }}", namespace: "{{ .Namespace }}" }
+
+timing:
+  observe: 2m
+  investigate_timeout: 10m
+
+inject:
+  - apply: partition.yaml
+
+answer:
+  category: network_partition
+  components: ["{{ .Roles.dependency.Name }}", "{{ .Roles.service.Name }}"]
+  mechanism_keywords: [partition, network, unreachable, one pod, one replica]
+
+expected_signals:
+  - "overall errors around half, but split by pod: one replica fails ~100% (dependency_connect_timeout, queue_full), the other ~0%"
+  - the partitioned replica's queue fills because each call holds a worker for the 1s client timeout
+  - the dependency's request rate roughly halves instead of dropping to zero
+  - "what tells it apart from packet loss: errors are concentrated on one pod, not spread across both"
+  - no restarts; every pod stays Ready
+
+# Run by `incidentbench verify` at the end of the observe period.
+checks:
+  - name: one replica fails nearly everything
+    query: 'max({{ .Signals.error_ratio_by_pod }})'
+    min: 0.9
+  - name: the other replica is healthy
+    query: 'min({{ .Signals.error_ratio_by_pod }})'
+    max: 0.05
+  - name: dependency still serves traffic
+    query: '{{ .Signals.dependency_served_rate }}'
+    min: 1
+  - name: dependency still scraped
+    query: '{{ .Signals.dependency_scraped }}'
+    min: 1

@@ -46,3 +46,19 @@ expected_signals:
   - "what tells it apart from a partition: many calls still succeed, so the dependency's own request rate drops but not to zero"
   - queue depth and p99 latency rise; CPU does not
   - no restarts; every pod stays Ready
+
+# Run by `incidentbench verify` at the end of the observe period.
+checks:
+  - name: some but not all requests fail
+    query: '{{ .Signals.error_ratio }}'
+    min: 0.05
+    max: 0.95
+  - name: dependency still serves traffic (unlike a partition)
+    query: '{{ .Signals.dependency_served_rate }}'
+    min: 1
+  - name: client-side dependency latency up
+    query: '{{ .Signals.client_dependency_p99 }}'
+    min: 0.5
+  - name: dependency's own latency normal
+    query: '{{ .Signals.dependency_p99 }}'
+    max: 0.25

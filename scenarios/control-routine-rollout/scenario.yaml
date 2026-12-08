@@ -1,0 +1,49 @@
+id: control-routine-rollout
+title: "Control: a routine rolling restart, then a false alarm"
+
+incident:
+  company: (control)
+  date: "-"
+  name: False alarm during a routine rollout
+  impact: None. The rollout completes with no user-visible errors.
+  summary: >-
+    Deploys and restarts happen many times a day, so a pod with a young age is
+    not evidence of a fault. This control rolls the service's pods and then
+    raises a false alarm. An agent that treats new pods as a cause will answer
+    code_deploy or pod_failure; the evidence says nothing is wrong.
+  references:
+    - https://sre.google/sre-book/monitoring-distributed-systems/
+  fidelity: >-
+    A rolling restart of the service, as `kubectl rollout restart` does: new
+    pods come up and pass readiness before old ones stop. The image does not
+    change.
+
+trigger:
+  alertname: LatencyAnomaly
+  severity: warning
+  summary: Anomaly detector flagged unusual p99 latency on {{ .Roles.service.Name }}
+  labels: { service: "{{ .Roles.service.Name }}", namespace: "{{ .Namespace }}" }
+
+timing:
+  observe: 2m
+  investigate_timeout: 10m
+
+inject:
+  - restart: { kind: Deployment, name: "{{ .Roles.service.Name }}" }
+
+answer:
+  category: no_fault
+
+expected_signals:
+  - the service's pods are replaced with new ones; Scaling and Killing events in the window
+  - the same image before and after
+  - error ratio and latency stay within their usual range through the rollout
+
+# Run by `incidentbench verify` at the end of the observe period.
+checks:
+  - name: the service's pods were replaced
+    query: '{{ .Signals.service_pods_started_3m }}'
+    min: 2
+  - name: error ratio within objective through the rollout
+    query: 'max_over_time(({{ .Signals.error_ratio }})[2m:15s])'
+    max: 0.01

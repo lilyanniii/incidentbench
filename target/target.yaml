@@ -20,6 +20,10 @@ capabilities:
   - tls-dependency        # inference-api calls feature-store over verified TLS
   - chaos-mesh            # Chaos Mesh is installed for network faults
 
+# Scenarios put fault-injection objects (Chaos Mesh experiments) here, so the
+# experiments and their events are not in the namespace contestants inspect.
+chaos_namespace: chaos-mesh
+
 workloads:
   - name: inference-api
     kind: Deployment
@@ -53,6 +57,28 @@ health:
     - name: feature-store scraped
       query: sum(up{namespace="inference",service="feature-store"})
       min: 1
+
+# Named PromQL that scenario checks build on, as {{ .Signals.<name> }}, so a
+# scenario names no metric of this target. `incidentbench verify` evaluates the
+# checks; a scenario that uses a signal this file lacks fails to load. Each
+# expression returns one value, and 0 rather than no data when nothing matches.
+signals:
+  error_ratio: ((sum(rate(inference_requests_total{namespace="inference",status="error"}[1m])) or vector(0)) / sum(rate(inference_requests_total{namespace="inference"}[1m])))
+  # One series per service pod.
+  error_ratio_by_pod: ((sum by (pod) (rate(inference_requests_total{namespace="inference",status="error"}[1m])) or 0 * sum by (pod) (rate(inference_requests_total{namespace="inference"}[1m]))) / sum by (pod) (rate(inference_requests_total{namespace="inference"}[1m])))
+  p99_latency: histogram_quantile(0.99, sum by (le) (rate(inference_request_latency_seconds_bucket{namespace="inference"}[1m])))
+  # The dependency as the service sees it, and as it sees itself.
+  client_dependency_p99: histogram_quantile(0.99, sum by (le) (rate(inference_dependency_latency_seconds_bucket{namespace="inference"}[1m])))
+  dependency_p99: histogram_quantile(0.99, sum by (le) (rate(featurestore_latency_seconds_bucket{namespace="inference"}[1m])))
+  dependency_served_rate: (sum(rate(featurestore_requests_total{namespace="inference"}[1m])) or vector(0))
+  dependency_scraped: (sum(up{namespace="inference",service="feature-store"}) or vector(0))
+  dependency_ready_pods: (sum(kube_deployment_status_replicas_available{namespace="inference",deployment="feature-store"}) or vector(0))
+  dependency_cert_expires_in_s: (max(featurestore_tls_cert_not_after_timestamp_seconds{namespace="inference"}) - time())
+  service_cpu_throttled_ratio: (sum(rate(container_cpu_cfs_throttled_periods_total{namespace="inference",pod=~"inference-api-.*",container!=""}[1m])) / sum(rate(container_cpu_cfs_periods_total{namespace="inference",pod=~"inference-api-.*",container!=""}[1m])))
+  service_restarts_3m: (sum(increase(kube_pod_container_status_restarts_total{namespace="inference",pod=~"inference-api-.*"}[3m])) or vector(0))
+  service_crashlooping_pods: (count(kube_pod_container_status_waiting_reason{namespace="inference",pod=~"inference-api-.*",reason="CrashLoopBackOff"} == 1) or vector(0))
+  service_pods_started_3m: (count(kube_pod_start_time{namespace="inference",pod=~"inference-api-.*"} > time() - 180) or vector(0))
+  features_loaded: max(inference_features_loaded{namespace="inference"})
 
 # `incidentbench setup` creates these before the target is deployed.
 setup:

@@ -47,3 +47,17 @@ expected_signals:
   - liveness probe failures and container restarts as the event loop starves
   - "a config reload log line (rules.json, version 42) shortly before onset"
   - the dependency's own latency and traffic stay normal
+
+# Run by `incidentbench verify` at the end of the observe period.
+checks:
+  - name: latency up an order of magnitude
+    query: '{{ .Signals.p99_latency }}'
+    min: 1
+  - name: service CPU throttled at its limit
+    query: '{{ .Signals.service_cpu_throttled_ratio }}'
+    min: 0.5
+  - name: new rule file loaded
+    log: { role: service, contains: "rules.json applied: 3 rules" }
+  - name: dependency's own latency normal
+    query: '{{ .Signals.dependency_p99 }}'
+    max: 0.25

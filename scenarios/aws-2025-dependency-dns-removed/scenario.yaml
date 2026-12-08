@@ -44,3 +44,18 @@ expected_signals:
   - "service logs: ConnectError: [Errno -2] Name or service not known"
   - the dependency's pods stay Running and Ready
   - the dependency's metrics vanish, because Prometheus scrapes it through the deleted Service
+
+# Run by `incidentbench verify` at the end of the observe period.
+checks:
+  - name: nearly every request fails
+    query: '{{ .Signals.error_ratio }}'
+    min: 0.8
+  - name: dependency receives no traffic
+    query: '{{ .Signals.dependency_served_rate }}'
+    max: 0.5
+  - name: dependency no longer scraped (its Service is gone)
+    query: '{{ .Signals.dependency_scraped }}'
+    max: 0
+  - name: dependency pods still ready
+    query: '{{ .Signals.dependency_ready_pods }}'
+    min: 1

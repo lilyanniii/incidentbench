@@ -45,3 +45,18 @@ expected_signals:
   - "service logs: ConnectTimeout"
   - the dependency's request rate drops to zero while it stays Ready and keeps being scraped
   - no restarts, no CPU change
+
+# Run by `incidentbench verify` at the end of the observe period.
+checks:
+  - name: nearly every request fails
+    query: '{{ .Signals.error_ratio }}'
+    min: 0.8
+  - name: dependency receives no traffic
+    query: '{{ .Signals.dependency_served_rate }}'
+    max: 0.5
+  - name: dependency still scraped (unlike DNS or selector faults)
+    query: '{{ .Signals.dependency_scraped }}'
+    min: 1
+  - name: no restarts
+    query: '{{ .Signals.service_restarts_3m }}'
+    max: 0

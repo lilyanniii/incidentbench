@@ -5,6 +5,9 @@ CHAOS_VERSION ?= 2.8.8
 CONTESTANTS   ?= all
 SCENARIOS     ?= all
 RUNS          ?= 1
+# Scenario verification:  make verify SCENARIOS=slack-2021-packet-loss VERIFY_RUNS=3 STABLE=2m
+VERIFY_RUNS   ?= 3
+STABLE        ?= 5m
 
 KUBECTL := kubectl --context kind-$(CLUSTER)
 HELM    := helm --kube-context kind-$(CLUSTER)
@@ -14,7 +17,7 @@ REF_AGENT := contestants/reference-agent
 .DEFAULT_GOAL := help
 .PHONY: help check-tools up down cluster-up cluster-down observability chaos-install build \
         target-deploy target-status bench-build scenarios validate health bench inject investigate \
-        contestants-setup test hooks lint-git
+        contestants-setup test hooks lint-git verify check-promql
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -93,6 +96,14 @@ bench: bench-build ## Run the benchmark (CONTESTANTS= SCENARIOS= RUNS=)
 inject: bench-build ## Inject one scenario until Ctrl-C (SCENARIO=)
 	@test -n "$(SCENARIO)" || { echo "usage: make inject SCENARIO=<id>"; exit 1; }
 	$(BENCH) inject $(SCENARIO)
+
+PROMETHEUS_IMAGE ?= quay.io/prometheus/prometheus:v3.5.0
+check-promql: bench-build ## Parse every PromQL check with promtool (needs Docker, no cluster)
+	@$(BENCH) checks > bin/checks.rules.json
+	@docker run --rm -v $(CURDIR)/bin:/w:ro --entrypoint promtool $(PROMETHEUS_IMAGE) check rules /w/checks.rules.json
+
+verify: bench-build ## Inject scenarios with no contestants and check their evidence (SCENARIOS= VERIFY_RUNS= STABLE=)
+	$(BENCH) verify --runs $(VERIFY_RUNS) --stable $(STABLE) $(SCENARIOS)
 
 investigate: bench-build ## Run one contestant against the cluster as it is now (CONTESTANT=)
 	@test -n "$(CONTESTANT)" || { echo "usage: make investigate CONTESTANT=<name>"; exit 1; }

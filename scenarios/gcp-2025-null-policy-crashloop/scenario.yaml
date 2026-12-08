@@ -48,3 +48,17 @@ expected_signals:
   - "previous container logs end with: unhandled error applying policy.json; exiting ... TypeError ... NoneType"
   - the service's metrics disappear (pods not ready, scrapes fail)
   - feature-store sees its traffic drop to zero but is healthy
+
+# Run by `incidentbench verify` at the end of the observe period.
+checks:
+  - name: service pods crash-looping
+    query: '{{ .Signals.service_crashlooping_pods }}'
+    min: 1
+  - name: service containers restarting
+    query: '{{ .Signals.service_restarts_3m }}'
+    min: 2
+  - name: crash reason in previous-container logs
+    log: { role: service, contains: "unhandled error applying policy.json; exiting", previous: true }
+  - name: dependency stays up
+    query: '{{ .Signals.dependency_ready_pods }}'
+    min: 1

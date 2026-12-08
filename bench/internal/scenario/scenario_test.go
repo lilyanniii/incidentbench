@@ -1,6 +1,8 @@
 package scenario_test
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -73,4 +75,116 @@ func TestTemplatesUseTargetNames(t *testing.T) {
 		return
 	}
 	t.Fatal("selector scenario not found")
+}
+
+// Chaos Mesh experiments and the events they emit would name the fault if they
+// sat in the namespace contestants investigate.
+func TestChaosObjectsStayOutOfTheTargetNamespace(t *testing.T) {
+	found := 0
+	for _, s := range load(t) {
+		for _, st := range s.Inject {
+			if st.Apply == "" {
+				continue
+			}
+			b, err := s.RenderFile(st.Apply)
+			if err != nil {
+				t.Fatal(err)
+			}
+			objs, err := kube.ParseManifests(b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, o := range objs {
+				if !strings.HasSuffix(o.GroupVersionKind().Group, "chaos-mesh.org") {
+					continue
+				}
+				found++
+				if o.GetNamespace() != "chaos-mesh" {
+					t.Errorf("%s: %s is in namespace %q, want chaos-mesh", s.ID, kube.RefOf(o), o.GetNamespace())
+				}
+			}
+		}
+	}
+	if found == 0 {
+		t.Fatal("no Chaos Mesh objects found; the test checks nothing")
+	}
+}
+
+// fixture writes a one-step scenario around the given checks and manifest
+// namespace, and loads it against a small target.
+func fixture(t *testing.T, chaosNS, namespace, checks string) error {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "s")
+	write(t, filepath.Join(dir, "scenario.yaml"), `id: s
+incident: {company: X, references: ["https://example.com"]}
+trigger: {alertname: A, summary: s}
+inject: [{apply: m.yaml}]
+answer: {category: network_partition, components: [x]}
+checks:
+`+checks)
+	write(t, filepath.Join(dir, "m.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: m\n  namespace: "+namespace+"\n")
+	tgt := &config.Target{
+		Name: "t", Namespace: "inference", ChaosNamespace: chaosNS,
+		Workloads: []config.Workload{{Name: "api", Role: "service", Labels: map[string]string{"app": "api"}}},
+		Signals:   map[string]string{"error_ratio": "sum(errors)"},
+	}
+	cats := []protocol.Category{{ID: "network_partition"}, {ID: protocol.NoFault}}
+	_, err := scenario.Load(dir, tgt, cats)
+	return err
+}
+
+const okCheck = "  - {name: errors, query: '{{ .Signals.error_ratio }}', min: 0.5}\n"
+
+func wantErr(t *testing.T, err error, want string) {
+	t.Helper()
+	switch {
+	case want == "" && err != nil:
+		t.Fatalf("unexpected error: %v", err)
+	case want != "" && (err == nil || !strings.Contains(err.Error(), want)):
+		t.Fatalf("error = %v, want one containing %q", err, want)
+	}
+}
+
+func TestManifestNamespacesAreChecked(t *testing.T) {
+	for _, c := range []struct {
+		name, chaosNS, namespace, wantErr string
+	}{
+		{"target namespace", "chaos-mesh", "inference", ""},
+		{"chaos namespace", "chaos-mesh", `"{{ .ChaosNamespace }}"`, ""},
+		{"no namespace", "chaos-mesh", `""`, ""},
+		{"other namespace", "chaos-mesh", "kube-system", `namespace "kube-system"`},
+		{"chaos namespace unset", "", `"{{ .ChaosNamespace }}"`, "sets no chaos_namespace"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			wantErr(t, fixture(t, c.chaosNS, c.namespace, okCheck), c.wantErr)
+		})
+	}
+}
+
+func TestChecksAreValidated(t *testing.T) {
+	for _, c := range []struct{ name, checks, wantErr string }{
+		{"query with bounds", okCheck, ""},
+		{"log check", "  - {name: l, log: {role: service, contains: boom}}\n", ""},
+		{"none", "", "at least one is required"},
+		{"no name", "  - {query: x, min: 1}\n", "name is required"},
+		{"neither query nor log", "  - {name: n}\n", "exactly one of query or log"},
+		{"both query and log", "  - {name: n, query: x, min: 1, log: {role: service, contains: y}}\n", "exactly one of query or log"},
+		{"query without bounds", "  - {name: n, query: x}\n", "needs min, max or both"},
+		{"unknown role", "  - {name: n, log: {role: dependency, contains: y}}\n", `log.role "dependency"`},
+		{"unknown signal", "  - {name: n, query: '{{ .Signals.nope }}', min: 1}\n", "nope"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			wantErr(t, fixture(t, "", "inference", c.checks), c.wantErr)
+		})
+	}
+}
+
+func write(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }

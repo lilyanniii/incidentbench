@@ -1,0 +1,23 @@
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: bench-partition-one
+  namespace: "{{ .ChaosNamespace }}"   # out of sight of the namespace under investigation
+spec:
+  action: partition
+  mode: one                            # one service pod, picked at random
+  selector:
+    namespaces: ["{{ .Namespace }}"]
+    labelSelectors:
+{{- range $k, $v := .Roles.service.Labels }}
+      {{ $k }}: "{{ $v }}"
+{{- end }}
+  direction: both
+  target:
+    mode: all
+    selector:
+      namespaces: ["{{ .Namespace }}"]
+      labelSelectors:
+{{- range $k, $v := .Roles.dependency.Labels }}
+        {{ $k }}: "{{ $v }}"
+{{- end }}

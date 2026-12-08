@@ -39,6 +39,8 @@ Commands:
   health                    check the target's health once
   run                       run the benchmark (see: incidentbench run -h)
   inject <scenario>         inject one scenario, hold it, then revert (for scenario authors)
+  verify <scenarios|all>    inject scenarios with no contestants and check their evidence (for scenario authors)
+  checks                    print every PromQL check as a Prometheus rules file, for promtool
   investigate               call one contestant against the cluster as it is now (for agent authors)
   report <results-dir>      regenerate report.md from results.jsonl
 `
@@ -89,6 +91,10 @@ func main() {
 		err = cmdInject(ctx, e, rest)
 	case "investigate":
 		err = cmdInvestigate(ctx, e, rest)
+	case "verify":
+		err = cmdVerify(ctx, e, rest)
+	case "checks":
+		err = cmdChecks(e)
 	default:
 		global.Usage()
 		os.Exit(2)
@@ -376,6 +382,97 @@ func cmdInject(ctx context.Context, e *env, args []string) error {
 	} else {
 		fmt.Println("Press Ctrl-C to revert.")
 		<-ctx.Done()
+	}
+	return nil
+}
+
+// cmdChecks prints the target's health checks and every scenario's PromQL
+// checks, rendered, as recording rules. `promtool check rules` then parses
+// them all without a cluster.
+func cmdChecks(e *env) error {
+	ss, err := e.scenarios("all")
+	if err != nil {
+		return err
+	}
+	type rule struct {
+		Record string `json:"record"`
+		Expr   string `json:"expr"`
+	}
+	type group struct {
+		Name  string `json:"name"`
+		Rules []rule `json:"rules"`
+	}
+	health := group{Name: "target-health"}
+	for i, c := range e.target.Health.Checks {
+		health.Rules = append(health.Rules, rule{fmt.Sprintf("health:check_%d", i), c.Query})
+	}
+	groups := []group{health}
+	for _, s := range ss {
+		g := group{Name: s.ID}
+		for i, c := range s.Checks {
+			if c.Query != "" {
+				name := strings.ReplaceAll(s.ID, "-", "_") // record names are metric names
+				g.Rules = append(g.Rules, rule{fmt.Sprintf("check:%s:%d", name, i), c.Query})
+			}
+		}
+		if len(g.Rules) > 0 {
+			groups = append(groups, g)
+		}
+	}
+	b, err := json.MarshalIndent(map[string]any{"groups": groups}, "", "  ")
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(b)) // JSON is valid YAML, which promtool reads
+	return nil
+}
+
+func cmdVerify(ctx context.Context, e *env, args []string) error {
+	fs := flag.NewFlagSet("verify", flag.ExitOnError)
+	runs := fs.Int("runs", 3, "runs per scenario")
+	stable := fs.Duration("stable", 5*time.Minute, "how long the target must be healthy before each injection")
+	observe := fs.Duration("observe", 0, "override every scenario's observe time")
+	recovery := fs.Duration("recovery", 5*time.Minute, "how long the target may take to recover after revert")
+	_ = fs.Parse(args) // ExitOnError: Parse exits instead of returning an error
+	if fs.NArg() != 1 {
+		return errors.New("usage: incidentbench verify [--runs 3] [--stable 5m] <scenario,...|all>")
+	}
+	scens, err := e.scenarios(fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	r, err := e.runner(nil, runner.Options{Observe: *observe, Out: os.Stdout})
+	if err != nil {
+		return err
+	}
+	passed := map[string]int{}
+	for run := 1; run <= *runs; run++ {
+		for _, s := range scens {
+			fmt.Printf("%s  %s (run %d/%d)\n", time.Now().Format("15:04:05"), s.ID, run, *runs)
+			results, err := r.Verify(ctx, s, *stable, *recovery)
+			if err != nil {
+				return fmt.Errorf("%s run %d: %w", s.ID, run, err)
+			}
+			ok := true
+			for _, c := range results {
+				fmt.Printf("  %-4s  %-45s %s\n", c.Status, c.Name, c.Detail)
+				ok = ok && c.Status != runner.Fail
+			}
+			if ok {
+				passed[s.ID]++
+			}
+		}
+	}
+	fmt.Println("\nsummary:")
+	failed := 0
+	for _, s := range scens {
+		fmt.Printf("  %-45s %d/%d runs passed\n", s.ID, passed[s.ID], *runs)
+		if passed[s.ID] < *runs {
+			failed++
+		}
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d of %d scenarios failed verification", failed, len(scens))
 	}
 	return nil
 }

@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"incidentbench/internal/config"
+	"incidentbench/internal/kube"
 	"incidentbench/internal/protocol"
 )
 
@@ -31,6 +32,7 @@ type Scenario struct {
 	Cleanup  []Step   `json:"cleanup,omitempty"`
 	Answer   Answer   `json:"answer"`
 	Signals  []string `json:"expected_signals,omitempty"` // for humans: what moves when this runs
+	Checks   []Check  `json:"checks"`                     // for `incidentbench verify`: the same, as tests
 	Dir      string   `json:"-"`
 	data     templateData
 	target   *config.Target
@@ -70,6 +72,25 @@ type Answer struct {
 	// Words that show the contestant understood the mechanism. Reported, not
 	// part of pass/fail.
 	MechanismKeywords []string `json:"mechanism_keywords,omitempty"`
+}
+
+// Check is evidence the scenario must leave, evaluated by `incidentbench
+// verify` at the end of the observe period. Exactly one of Query or Log is set.
+type Check struct {
+	Name string `json:"name"`
+	// Query is PromQL that returns one value, which must be within Min and Max.
+	Query string    `json:"query,omitempty"`
+	Min   *float64  `json:"min,omitempty"`
+	Max   *float64  `json:"max,omitempty"`
+	Log   *LogCheck `json:"log,omitempty"`
+}
+
+// LogCheck passes when a log line of a pod with the given role, written since
+// injection, contains Contains.
+type LogCheck struct {
+	Role     string `json:"role"`
+	Contains string `json:"contains"`
+	Previous bool   `json:"previous,omitempty"` // read the last crashed container instead
 }
 
 // Step is one action. Exactly one field is set.
@@ -133,7 +154,18 @@ func (s Step) count() int {
 type templateData struct {
 	Namespace string
 	Roles     map[string]config.Workload
+	Signals   map[string]string
 	Target    *config.Target
+}
+
+// ChaosNamespace is a method, not a field, so a scenario that uses it on a
+// target without chaos_namespace fails to load instead of rendering "" and
+// putting its experiment in the target's namespace.
+func (d templateData) ChaosNamespace() (string, error) {
+	if d.Target.ChaosNamespace == "" {
+		return "", fmt.Errorf("target %q sets no chaos_namespace", d.Target.Name)
+	}
+	return d.Target.ChaosNamespace, nil
 }
 
 // LoadAll loads every folder in dir that contains a scenario.yaml.
@@ -162,7 +194,7 @@ func LoadAll(dir string, t *config.Target, cats []protocol.Category) ([]*Scenari
 }
 
 func Load(dir string, t *config.Target, cats []protocol.Category) (*Scenario, error) {
-	data := templateData{Namespace: t.Namespace, Roles: t.Roles(), Target: t}
+	data := templateData{Namespace: t.Namespace, Roles: t.Roles(), Signals: t.Signals, Target: t}
 	raw, err := render(filepath.Join(dir, "scenario.yaml"), data)
 	if err != nil {
 		return nil, err
@@ -205,12 +237,20 @@ func (s *Scenario) validate(cats []protocol.Category) error {
 			return fmt.Errorf("requires capability %q, which target %q does not declare", r, s.target.Name)
 		}
 	}
+	if len(s.Checks) == 0 {
+		return fmt.Errorf("checks: at least one is required, so `incidentbench verify` can prove the scenario leaves its evidence")
+	}
+	for _, c := range s.Checks {
+		if err := c.validate(s.target); err != nil {
+			return fmt.Errorf("check %q: %w", c.Name, err)
+		}
+	}
 	for i, st := range append(append([]Step{}, s.Inject...), s.Cleanup...) {
 		if st.count() != 1 {
 			return fmt.Errorf("step %d: set exactly one of apply, patch, delete, copy, restart", i+1)
 		}
 		if st.Apply != "" {
-			if _, err := s.RenderFile(st.Apply); err != nil {
+			if err := s.checkManifest(st.Apply); err != nil {
 				return fmt.Errorf("step %d: %w", i+1, err)
 			}
 		}
@@ -223,6 +263,47 @@ func (s *Scenario) validate(cats []protocol.Category) error {
 					return fmt.Errorf("step %d: %w", i+1, err)
 				}
 			}
+		}
+	}
+	return nil
+}
+
+func (c Check) validate(t *config.Target) error {
+	switch {
+	case c.Name == "":
+		return fmt.Errorf("name is required")
+	case (c.Query == "") == (c.Log == nil):
+		return fmt.Errorf("set exactly one of query or log")
+	case c.Query != "" && c.Min == nil && c.Max == nil:
+		return fmt.Errorf("a query check needs min, max or both")
+	case c.Log != nil && c.Log.Contains == "":
+		return fmt.Errorf("log.contains is required")
+	case c.Log != nil:
+		if _, ok := t.Roles()[c.Log.Role]; !ok {
+			return fmt.Errorf("log.role %q is not a role of target %q", c.Log.Role, t.Name)
+		}
+	}
+	return nil
+}
+
+// checkManifest renders an apply file and checks that every object stays in
+// the target's namespace or its chaos namespace. Revert can only undo writes
+// the scenario was allowed to make.
+func (s *Scenario) checkManifest(name string) error {
+	b, err := s.RenderFile(name)
+	if err != nil {
+		return err
+	}
+	objs, err := kube.ParseManifests(b)
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	for _, o := range objs {
+		switch ns := o.GetNamespace(); ns {
+		case "", s.target.Namespace:
+		case s.target.ChaosNamespace:
+		default:
+			return fmt.Errorf("%s: %s is in namespace %q; use the target's namespace or {{ .ChaosNamespace }}", name, kube.RefOf(o), ns)
 		}
 	}
 	return nil

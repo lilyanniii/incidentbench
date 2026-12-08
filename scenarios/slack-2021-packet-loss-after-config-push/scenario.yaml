@@ -1,0 +1,65 @@
+id: slack-2021-packet-loss-after-config-push
+title: Packet loss to a backend, right after an unrelated config push
+
+incident:
+  company: Slack
+  date: 2021-01-04
+  name: Overloaded cloud transit gateways drop packets on the first workday of the year
+  impact: Slack was unavailable or degraded for several hours on 2021-01-04.
+  summary: >-
+    Traffic rose sharply on the first working day of 2021. Transit gateways in
+    Slack's cloud provider did not scale fast enough and dropped packets between
+    Slack's web tier and its backends. The packet loss raised latency on backend
+    calls, which exhausted resources in the web tier, and Slack went down.
+  references:
+    - https://slack.engineering/slacks-outage-on-january-4th-2021/
+  fidelity: >-
+    slack-2021-packet-loss with a red herring: a harmless rule-file change
+    lands at the same time as the loss starts, the way unrelated changes often
+    coincide with real incidents. The change is safe; the network is the
+    cause. Not reproduced: the traffic surge and autoscaling dynamics.
+
+requires: [chaos-mesh, hot-reload-config]
+
+trigger:
+  alertname: HighLatency
+  severity: warning
+  summary: p99 latency of {{ .Roles.service.Name }} is above 1s and some requests are failing
+  labels: { service: "{{ .Roles.service.Name }}", namespace: "{{ .Namespace }}" }
+
+timing:
+  observe: 3m
+  investigate_timeout: 10m
+
+inject:
+  - patch:
+      kind: ConfigMap
+      name: "{{ .Roles.service.ConfigMap }}"
+      file: rules-patch.yaml
+  - apply: loss.yaml
+
+answer:
+  category: network_degradation
+  components: ["{{ .Roles.dependency.Name }}", "{{ .Roles.service.Name }}"]
+  mechanism_keywords: [packet loss, loss, retransmi, network]
+
+expected_signals:
+  - "a config reload log line (rules.json, version 42) near onset: the red herring"
+  - client-side dependency latency up sharply; server-side dependency latency flat
+  - a fraction of requests fail with dependency_connect_timeout; none fail as blocked or feature_module
+  - "what clears the config change: the new rule never matches, CPU is flat, and the failures are all on dependency calls"
+
+# Run by `incidentbench verify` at the end of the observe period.
+checks:
+  - name: the red-herring config change landed
+    log: { role: service, contains: "rules.json applied: 3 rules" }
+  - name: some but not all requests fail
+    query: '{{ .Signals.error_ratio }}'
+    min: 0.05
+    max: 0.95
+  - name: dependency still serves traffic
+    query: '{{ .Signals.dependency_served_rate }}'
+    min: 1
+  - name: client-side dependency latency up
+    query: '{{ .Signals.client_dependency_p99 }}'
+    min: 0.5

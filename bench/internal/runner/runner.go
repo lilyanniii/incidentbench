@@ -150,10 +150,7 @@ func (r *Runner) runOne(ctx context.Context, s *scenario.Scenario, run int, dir 
 		return err
 	}
 
-	observe := s.Timing.Observe.Or(3 * time.Minute)
-	if r.Opts.Observe > 0 {
-		observe = r.Opts.Observe
-	}
+	observe := r.observeFor(s)
 	r.logf("  letting the fault develop for %s", observe)
 	if err := sleep(ctx, observe); err != nil {
 		return harnessFail("interrupted")
@@ -203,6 +200,14 @@ func (r *Runner) runOne(ctx context.Context, s *scenario.Scenario, run int, dir 
 		}
 	}
 	return nil
+}
+
+// observeFor is how long the fault runs before anyone looks at it.
+func (r *Runner) observeFor(s *scenario.Scenario) time.Duration {
+	if r.Opts.Observe > 0 {
+		return r.Opts.Observe
+	}
+	return s.Timing.Observe.Or(3 * time.Minute)
 }
 
 func (r *Runner) investigateAll(ctx context.Context, req protocol.Request, timeout time.Duration, dir string) []contestant.Result {
@@ -439,11 +444,8 @@ func (r *Runner) HealthOnce(ctx context.Context) (bool, string) {
 		if !ok {
 			return false, c.Name + ": no data"
 		}
-		if c.Max != nil && v > *c.Max {
-			return false, fmt.Sprintf("%s = %.3g (max %.3g)", c.Name, v, *c.Max)
-		}
-		if c.Min != nil && v < *c.Min {
-			return false, fmt.Sprintf("%s = %.3g (min %.3g)", c.Name, v, *c.Min)
+		if in, detail := within(v, c.Min, c.Max); !in {
+			return false, c.Name + " = " + detail
 		}
 	}
 	return true, ""

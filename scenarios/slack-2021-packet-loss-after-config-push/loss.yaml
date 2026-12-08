@@ -1,0 +1,18 @@
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: bench-packet-loss-noisy
+  namespace: "{{ .ChaosNamespace }}"   # out of sight of the namespace under investigation
+spec:
+  action: loss
+  mode: all
+  selector:
+    namespaces: ["{{ .Namespace }}"]
+    labelSelectors:
+{{- range $k, $v := .Roles.dependency.Labels }}
+      {{ $k }}: "{{ $v }}"
+{{- end }}
+  direction: to
+  loss:
+    loss: "35"
+    correlation: "25"

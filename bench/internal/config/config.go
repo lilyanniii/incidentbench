@@ -123,6 +123,13 @@ type Target struct {
 	KubeContext   string   `json:"kube_context"`
 	PrometheusURL string   `json:"prometheus_url"`
 	Capabilities  []string `json:"capabilities"`
+	// ChaosNamespace is where scenarios put fault-injection objects such as
+	// Chaos Mesh experiments, so they and their events stay out of the
+	// namespace contestants investigate. Optional.
+	ChaosNamespace string `json:"chaos_namespace,omitempty"`
+	// Signals are named PromQL expressions that scenario checks build on
+	// ({{ .Signals.error_ratio }}), so checks name no metric of this target.
+	Signals map[string]string `json:"signals,omitempty"`
 	// Description is passed to contestants as-is: what the system does, in a
 	// sentence or two, the way an on-call runbook would describe it.
 	Description string     `json:"description"`
