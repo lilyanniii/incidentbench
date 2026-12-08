@@ -13,7 +13,16 @@ import (
 	"incidentbench/internal/score"
 )
 
-const StatusHarnessError = "harness_error" // the bench, not the contestant, failed
+// Status is the outcome of one contestant's attempt at one incident.
+type Status string
+
+const (
+	StatusOK           Status = "ok"
+	StatusTimeout      Status = "timeout"
+	StatusError        Status = "error"         // crashed, non-zero exit, HTTP error
+	StatusInvalid      Status = "invalid"       // answered, but the answer breaks the protocol
+	StatusHarnessError Status = "harness_error" // the bench, not the contestant, failed
+)
 
 type Record struct {
 	Scenario   string `json:"scenario"`
@@ -24,7 +33,7 @@ type Record struct {
 	ExpectedCategory   string   `json:"expected_category"`
 	ExpectedComponents []string `json:"expected_components,omitempty"`
 
-	Status      string  `json:"status"` // ok | timeout | error | invalid | harness_error
+	Status      Status  `json:"status"`
 	Error       string  `json:"error,omitempty"`
 	DurationSec float64 `json:"duration_sec"`
 

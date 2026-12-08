@@ -173,7 +173,7 @@ func (r *Runner) runOne(ctx context.Context, s *scenario.Scenario, run int, dir 
 		if d := res.Diagnosis; d != nil {
 			rec.GotCategory, rec.GotComponent, rec.Confidence = d.RootCause.Category, d.RootCause.Component, d.Confidence
 			rec.Summary, rec.Usage = d.Summary, d.Usage
-			if res.Status == contestant.StatusOK {
+			if res.Status == record.StatusOK {
 				rec.Score = score.Grade(ctx, s, d, req.Window, r.checkQuery)
 			}
 		}
@@ -184,8 +184,8 @@ func (r *Runner) runOne(ctx context.Context, s *scenario.Scenario, run int, dir 
 		if rec.Score.Correct {
 			verdict = "CORRECT"
 		}
-		if res.Status != contestant.StatusOK {
-			verdict = res.Status
+		if res.Status != record.StatusOK {
+			verdict = string(res.Status)
 		}
 		r.logf("  %-20s %-8s %s/%s (%.0fs)", c.Name(), verdict, rec.GotCategory, rec.GotComponent, rec.DurationSec)
 		if err := w.Write(rec); err != nil {

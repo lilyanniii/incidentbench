@@ -10,6 +10,7 @@ import (
 
 	"incidentbench/internal/config"
 	"incidentbench/internal/protocol"
+	"incidentbench/internal/record"
 )
 
 var req = protocol.Request{Categories: []protocol.Category{{ID: "dns_failure"}, {ID: "no_fault"}}}
@@ -18,15 +19,16 @@ const good = `{"root_cause":{"category":"dns_failure","component":"db","descript
 
 func TestCommandContestant(t *testing.T) {
 	cases := []struct {
-		name, script, status string
-		timeout              time.Duration
+		name, script string
+		status       record.Status
+		timeout      time.Duration
 	}{
-		{"whole stdout", "cat >/dev/null; echo '" + good + "'", StatusOK, 5 * time.Second},
-		{"progress then json", "cat >/dev/null; echo working; echo '" + good + "'", StatusOK, 5 * time.Second},
-		{"bad category", `cat >/dev/null; echo '{"root_cause":{"category":"nope","component":"x"}}'`, StatusInvalid, 5 * time.Second},
-		{"missing component", `cat >/dev/null; echo '{"root_cause":{"category":"dns_failure"}}'`, StatusInvalid, 5 * time.Second},
-		{"crash", "exit 3", StatusError, 5 * time.Second},
-		{"timeout", "sleep 30", StatusTimeout, 300 * time.Millisecond},
+		{"whole stdout", "cat >/dev/null; echo '" + good + "'", record.StatusOK, 5 * time.Second},
+		{"progress then json", "cat >/dev/null; echo working; echo '" + good + "'", record.StatusOK, 5 * time.Second},
+		{"bad category", `cat >/dev/null; echo '{"root_cause":{"category":"nope","component":"x"}}'`, record.StatusInvalid, 5 * time.Second},
+		{"missing component", `cat >/dev/null; echo '{"root_cause":{"category":"dns_failure"}}'`, record.StatusInvalid, 5 * time.Second},
+		{"crash", "exit 3", record.StatusError, 5 * time.Second},
+		{"timeout", "sleep 30", record.StatusTimeout, 300 * time.Millisecond},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -53,7 +55,7 @@ func TestHTTPContestant(t *testing.T) {
 	t.Setenv("TOKEN", "secret")
 	ct := New(config.Contestant{Name: "h", URL: srv.URL, Headers: map[string]string{"Authorization": "Bearer ${TOKEN}"}}, ".")
 	res := ct.Investigate(context.Background(), req, io.Discard)
-	if res.Status != StatusOK || res.Diagnosis.RootCause.Component != "db" {
+	if res.Status != record.StatusOK || res.Diagnosis.RootCause.Component != "db" {
 		t.Fatalf("got %s %s", res.Status, res.Error)
 	}
 }

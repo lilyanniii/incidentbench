@@ -19,20 +19,13 @@ import (
 
 	"incidentbench/internal/config"
 	"incidentbench/internal/protocol"
+	"incidentbench/internal/record"
 )
 
 const maxOutput = 8 << 20 // 8 MiB is far more than any diagnosis needs
 
-// Status values for a contestant's attempt.
-const (
-	StatusOK      = "ok"
-	StatusTimeout = "timeout"
-	StatusError   = "error"   // crashed, non-zero exit, HTTP error
-	StatusInvalid = "invalid" // answered, but the answer breaks the protocol
-)
-
 type Result struct {
-	Status    string              `json:"status"`
+	Status    record.Status       `json:"status"`
 	Error     string              `json:"error,omitempty"`
 	Duration  time.Duration       `json:"duration"`
 	Raw       json.RawMessage     `json:"-"`
@@ -80,7 +73,7 @@ func (c *commandContestant) Investigate(ctx context.Context, req protocol.Reques
 	// Own process group, so a timeout kills the agent and anything it spawned.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
-		return Result{Status: StatusError, Error: "start: " + err.Error(), Duration: time.Since(start)}
+		return Result{Status: record.StatusError, Error: "start: " + err.Error(), Duration: time.Since(start)}
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
@@ -95,14 +88,14 @@ func (c *commandContestant) Investigate(ctx context.Context, req protocol.Reques
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 			<-done
 		}
-		return Result{Status: StatusTimeout, Error: "no answer before the deadline", Duration: time.Since(start)}
+		return Result{Status: record.StatusTimeout, Error: "no answer before the deadline", Duration: time.Since(start)}
 	}
 	dur := time.Since(start)
 	if err != nil {
-		return Result{Status: StatusError, Error: "exited: " + err.Error(), Duration: dur}
+		return Result{Status: record.StatusError, Error: "exited: " + err.Error(), Duration: dur}
 	}
 	if stdout.overflow {
-		return Result{Status: StatusInvalid, Error: "stdout exceeded 8 MiB", Duration: dur}
+		return Result{Status: record.StatusInvalid, Error: "stdout exceeded 8 MiB", Duration: dur}
 	}
 	return decode(extractJSON(stdout.Bytes()), req, dur)
 }
@@ -151,7 +144,7 @@ func (c *httpContestant) Investigate(ctx context.Context, req protocol.Request, 
 	body, _ := json.Marshal(req)
 	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.URL, bytes.NewReader(body))
 	if err != nil {
-		return Result{Status: StatusError, Error: err.Error()}
+		return Result{Status: record.StatusError, Error: err.Error()}
 	}
 	hr.Header.Set("Content-Type", "application/json")
 	for k, v := range c.cfg.Headers {
@@ -160,19 +153,19 @@ func (c *httpContestant) Investigate(ctx context.Context, req protocol.Request, 
 	resp, err := c.client.Do(hr)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return Result{Status: StatusTimeout, Error: "no answer before the deadline", Duration: time.Since(start)}
+			return Result{Status: record.StatusTimeout, Error: "no answer before the deadline", Duration: time.Since(start)}
 		}
-		return Result{Status: StatusError, Error: err.Error(), Duration: time.Since(start)}
+		return Result{Status: record.StatusError, Error: err.Error(), Duration: time.Since(start)}
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxOutput+1))
 	dur := time.Since(start)
 	if err != nil {
-		return Result{Status: StatusError, Error: err.Error(), Duration: dur}
+		return Result{Status: record.StatusError, Error: err.Error(), Duration: dur}
 	}
 	fmt.Fprintf(log, "HTTP %d, %d bytes\n", resp.StatusCode, len(b))
 	if resp.StatusCode != http.StatusOK {
-		return Result{Status: StatusError, Error: fmt.Sprintf("HTTP %d: %s", resp.StatusCode, truncate(string(b), 300)), Duration: dur}
+		return Result{Status: record.StatusError, Error: fmt.Sprintf("HTTP %d: %s", resp.StatusCode, truncate(string(b), 300)), Duration: dur}
 	}
 	return decode(b, req, dur)
 }
@@ -183,15 +176,15 @@ func decode(b []byte, req protocol.Request, dur time.Duration) Result {
 	r := Result{Duration: dur, Raw: append(json.RawMessage(nil), b...)}
 	var d protocol.Diagnosis
 	if err := json.Unmarshal(b, &d); err != nil {
-		r.Status, r.Error = StatusInvalid, "output is not a diagnosis JSON object: "+truncate(err.Error(), 200)
+		r.Status, r.Error = record.StatusInvalid, "output is not a diagnosis JSON object: "+truncate(err.Error(), 200)
 		return r
 	}
 	if err := d.Validate(req.Categories); err != nil {
-		r.Status, r.Error = StatusInvalid, err.Error()
+		r.Status, r.Error = record.StatusInvalid, err.Error()
 		r.Diagnosis = &d
 		return r
 	}
-	r.Status, r.Diagnosis = StatusOK, &d
+	r.Status, r.Diagnosis = record.StatusOK, &d
 	return r
 }
 

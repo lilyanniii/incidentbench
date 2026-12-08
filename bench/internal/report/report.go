@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"incidentbench/internal/protocol"
 	"incidentbench/internal/record"
 	"incidentbench/internal/scenario"
 )
@@ -65,7 +66,7 @@ func Write(w io.Writer, meta *record.Meta, recs []record.Record, scenarios []*sc
 				continue
 			}
 			n++
-			if r.Status != "ok" {
+			if r.Status != record.StatusOK {
 				failed++
 			}
 			if r.Score.Correct {
@@ -115,7 +116,7 @@ func Write(w io.Writer, meta *record.Meta, recs []record.Record, scenarios []*sc
 		inc, expected := "", ""
 		if sc := byID[s]; sc != nil {
 			inc = fmt.Sprintf("[%s %s](%s)", sc.Incident.Company, sc.Incident.Date, sc.Incident.References[0])
-			if sc.Answer.Category == "no_fault" {
+			if sc.Answer.Category == protocol.NoFault {
 				inc = "control (no fault)"
 			}
 			expected = "`" + sc.Answer.Category + "`"
@@ -158,8 +159,8 @@ func Write(w io.Writer, meta *record.Meta, recs []record.Record, scenarios []*sc
 		fmt.Fprintf(w, "| Scenario | Run | Contestant | Expected | Got | Summary |\n|---|---|---|---|---|---|\n")
 		for _, r := range misses {
 			got := r.GotCategory + " / " + r.GotComponent
-			if r.Status != "ok" {
-				got = "_" + r.Status + "_: " + oneLine(r.Error, 80)
+			if r.Status != record.StatusOK {
+				got = "_" + string(r.Status) + "_: " + oneLine(r.Error, 80)
 			}
 			fmt.Fprintf(w, "| `%s` | %d | %s | %s / %s | %s | %s |\n", r.Scenario, r.Run, r.Contestant,
 				r.ExpectedCategory, strings.Join(r.ExpectedComponents, " or "), got, oneLine(r.Summary, 140))

@@ -401,7 +401,7 @@ func cmdInvestigate(ctx context.Context, e *env, args []string) error {
 			fmt.Println(string(res.Raw))
 		}
 	}
-	if res.Status != contestant.StatusOK {
+	if res.Status != record.StatusOK {
 		return fmt.Errorf("contestant did not return a valid diagnosis")
 	}
 	return nil
