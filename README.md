@@ -217,10 +217,13 @@ reference target: [docs/targets.md](docs/targets.md).
 - **Contestants get the bench's own credentials.** The runner records its
   writes under kubectl's field managers and keeps Chaos Mesh experiments out
   of the target's namespace, so ordinary objects and events there don't name
-  the fault. A contestant can still find it two ways: by reading the
-  `chaos-mesh` namespace, or by listing the `PodNetworkChaos` objects Chaos
-  Mesh keeps next to each affected pod. Credentials limited to the target's
-  core and apps resources would close both.
+  the fault. Network scenarios still leave two traces, measured by
+  `make verify`: Chaos Mesh keeps a `PodNetworkChaos` object next to each
+  affected pod, and it emits Events about that object into the target's
+  namespace. The Events' kind and timestamps reveal a network fault and its
+  onset, and the object outlives the revert. Credentials limited to core and
+  apps resources would hide the object but not the Events. Closing this
+  needs network faults injected without Chaos Mesh.
 - **One workload shape.** Scenarios are written against roles, so they port,
   but every target needs its own health checks and capabilities.
 

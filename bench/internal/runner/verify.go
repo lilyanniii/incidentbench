@@ -152,16 +152,31 @@ func (r *Runner) leakChecks(ctx context.Context, s *scenario.Scenario) []CheckRe
 	if err != nil {
 		return append(out, CheckResult{"no events about fault objects", Fail, err.Error()})
 	}
-	var leaked []string
+	// Events about the scenario's own objects are a leak the runner controls.
+	// Events about objects the fault tool creates by itself in the target's
+	// namespace (Chaos Mesh's per-pod PodNetworkChaos) are a known limit of
+	// the tool, reported as a warning every run.
+	own := map[string]bool{}
+	for _, ref := range refs {
+		own[ref.Kind+"/"+ref.Name] = true
+	}
+	var leaked, tool []string
 	for _, e := range events {
-		if groups[apiGroup(e.APIVersion)] {
+		switch {
+		case own[e.Kind+"/"+e.Name]:
 			leaked = append(leaked, e.String())
+		case groups[apiGroup(e.APIVersion)]:
+			tool = append(tool, e.String())
 		}
 	}
 	if len(leaked) > 0 {
-		out = append(out, CheckResult{"no events about fault objects", Fail, strings.Join(first(leaked, 3), "; ")})
+		out = append(out, CheckResult{"no events about the scenario's objects", Fail, strings.Join(first(leaked, 3), "; ")})
 	} else {
-		out = append(out, CheckResult{"no events about fault objects", Pass, fmt.Sprintf("%d events in %s", len(events), r.Target.Namespace)})
+		out = append(out, CheckResult{"no events about the scenario's objects", Pass, fmt.Sprintf("%d events in %s", len(events), r.Target.Namespace)})
+	}
+	if len(tool) > 0 {
+		out = append(out, CheckResult{"events about fault-tool objects", Warn,
+			fmt.Sprintf("%d, e.g. %s: they reveal the fault and its timing (see README limits)", len(tool), tool[0])})
 	}
 
 	for g := range groups {

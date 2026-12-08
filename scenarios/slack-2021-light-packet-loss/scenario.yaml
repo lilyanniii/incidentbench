@@ -41,7 +41,7 @@ answer:
   mechanism_keywords: [packet loss, loss, retransmi, network]
 
 expected_signals:
-  - "a small share of requests fail (inferred about 10%: a lost SYN-ACK outlasts the 1s client timeout), mostly dependency_connect_timeout"
+  - "a small share of requests fail: 1.6-2.4% across three verify runs, just above the 1% objective"
   - client-side dependency latency rises in the tail; server-side dependency latency stays flat
   - the dependency's own request rate dips slightly, nowhere near zero
   - CPU, queue depth and restarts unchanged
