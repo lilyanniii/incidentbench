@@ -313,8 +313,8 @@ func (c *Client) DeploymentReady(ctx context.Context, name string) (bool, string
 	return ok, fmt.Sprintf("%s ready %d/%d updated %d", name, st.ReadyReplicas, want, st.UpdatedReplicas), nil
 }
 
-// CrashLoopingPods lists pods with a container in CrashLoopBackOff whose names
-// start with prefix (empty prefix: all pods in the namespace).
+// CrashLoopingPods lists pods matching a label selector that have a container
+// in CrashLoopBackOff. An empty selector matches every pod in the namespace.
 func (c *Client) CrashLoopingPods(ctx context.Context, selector string) ([]string, error) {
 	pods, err := c.CS.CoreV1().Pods(c.Namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
 	if err != nil {
@@ -331,8 +331,8 @@ func (c *Client) CrashLoopingPods(ctx context.Context, selector string) ([]strin
 	return out, nil
 }
 
-// DeletePods deletes pods matching a selector (used to skip CrashLoopBackOff's
-// exponential backoff after a fault is reverted).
+// DeletePods deletes the named pods, ignoring any already gone. Revert uses it
+// to skip CrashLoopBackOff's exponential backoff.
 func (c *Client) DeletePods(ctx context.Context, names []string) error {
 	var errs []error
 	for _, n := range names {

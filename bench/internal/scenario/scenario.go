@@ -60,7 +60,6 @@ type Timing struct {
 	Observe config.Duration `json:"observe"`
 	// InvestigateTimeout: per-contestant limit. The fault stays active meanwhile.
 	InvestigateTimeout config.Duration `json:"investigate_timeout"`
-	RecoveryTimeout    config.Duration `json:"recovery_timeout"`
 }
 
 // Answer is the ground truth the scorer compares against.
