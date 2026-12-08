@@ -116,6 +116,7 @@ contestants-setup: ## Create the reference agent's virtualenv
 test: ## Unit tests (Go runner and Python contestants)
 	cd bench && go test -count=1 ./...  # -count=1: tests read scenario files outside the module
 	python3 -m unittest discover -s contestants/rules-baseline -p 'test_*.py'
+	python3 -m unittest discover -s contestants/claude-code -p 'test_*.py'
 	@test -x $(REF_AGENT)/.venv/bin/python && cd $(REF_AGENT) && .venv/bin/python -m unittest discover -p 'test_*.py' || echo "skip reference-agent tests (run make contestants-setup)"
 	python3 -m unittest discover -s scripts -p 'test_*.py'
 	@$(MAKE) --no-print-directory lint-git

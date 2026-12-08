@@ -133,6 +133,8 @@ why an answer passed or failed.
   directory, or Chaos Mesh objects to identify the scenario. The answers are in
   the repo, so this benchmark relies on honesty, like most do. If you report
   results, say how your agent is isolated.
+  [contestants/claude-code](../contestants/claude-code/main.py) shows one
+  setup, a coding agent with no shell or file tools.
 - **Use only the request** for names. A contestant that hardcodes
   `inference-api` will fail on other targets.
 

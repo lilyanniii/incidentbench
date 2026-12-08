@@ -171,6 +171,11 @@ protocol, scoring rules and fair-play rules are in
   queries, Kubernetes objects with their recent writes, events, pod logs). It
   shows the protocol from the LLM side, including step budgets, cost
   reporting and a kubectl verb allowlist.
+- **`claude-code`** ([contestants/claude-code](contestants/claude-code/main.py)):
+  Claude Code, headless, on your own Claude Code login, so it needs no API
+  key. Its only tools are the reference agent's six read-only ones, with no
+  shell or file access. It compares Claude Code's agent loop with the
+  reference agent's on identical tools.
 
 ## Scoring, in one paragraph
 

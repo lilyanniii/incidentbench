@@ -15,6 +15,12 @@ contestants:
     command: [contestants/reference-agent/.venv/bin/python, -m, reference_agent]
     dir: contestants/reference-agent
 
+  # Claude Code, headless, on your own Claude Code login. No API key needed.
+  # It gets only the reference agent's read-only tools. See
+  # contestants/claude-code/main.py for how it is isolated.
+  - name: claude-code
+    command: [python3, contestants/claude-code/main.py]
+
   # Your agent over HTTP, for example:
   # - name: my-agent
   #   url: http://localhost:8081/investigate
