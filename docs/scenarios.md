@@ -81,10 +81,13 @@ checks:                                  # the same evidence, as tests (required
 Objects live in the target's namespace. For kinds other than ConfigMap,
 Secret, Service, Pod and the apps/v1 workloads, add `apiVersion`.
 
-Put fault-injection objects such as Chaos Mesh experiments in
+Every object in an `apply` manifest must set its namespace. Put
+fault-injection objects such as Chaos Mesh experiments in
 `namespace: "{{ .ChaosNamespace }}"`. Contestants investigate the target's
 namespace, and an experiment there, or the events it emits, would give the
-answer away. A manifest that names any other namespace fails to load.
+answer away. Use `namespace: "{{ .Namespace }}"` only for an object
+contestants are meant to find. A manifest that leaves the namespace out, or
+names any other namespace, fails to load.
 
 ## Revert is automatic
 
@@ -94,7 +97,8 @@ deleted ones recreated (a Service gets a fresh ClusterIP), and objects that
 didn't exist before, such as a Chaos Mesh experiment, are deleted. It then runs
 any `cleanup` steps and deletes pods stuck in CrashLoopBackOff, so they don't
 sit out the kubelet's backoff. Revert runs even when the run is interrupted
-with Ctrl-C.
+with Ctrl-C. If revert fails, the fault may still be in place, so the run
+aborts instead of scoring the next scenario on a broken target.
 
 ## Templates
 

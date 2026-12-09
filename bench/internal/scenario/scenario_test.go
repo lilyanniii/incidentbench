@@ -151,7 +151,9 @@ func TestManifestNamespacesAreChecked(t *testing.T) {
 	}{
 		{"target namespace", "chaos-mesh", "inference", ""},
 		{"chaos namespace", "chaos-mesh", `"{{ .ChaosNamespace }}"`, ""},
-		{"no namespace", "chaos-mesh", `""`, ""},
+		// Left out, the API server would put the object in the target's
+		// namespace, where contestants look.
+		{"no namespace", "chaos-mesh", `""`, "names no namespace"},
 		{"other namespace", "chaos-mesh", "kube-system", `namespace "kube-system"`},
 		{"chaos namespace unset", "", `"{{ .ChaosNamespace }}"`, "sets no chaos_namespace"},
 	} {

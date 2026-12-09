@@ -286,9 +286,10 @@ func (c Check) validate(t *config.Target) error {
 	return nil
 }
 
-// checkManifest renders an apply file and checks that every object stays in
-// the target's namespace or its chaos namespace. Revert can only undo writes
-// the scenario was allowed to make.
+// checkManifest renders an apply file and checks that every object names the
+// target's namespace or its chaos namespace. Revert can only undo writes the
+// scenario was allowed to make. An object with no namespace would land in the
+// target's namespace, where contestants look, so it must say so explicitly.
 func (s *Scenario) checkManifest(name string) error {
 	b, err := s.RenderFile(name)
 	if err != nil {
@@ -300,8 +301,9 @@ func (s *Scenario) checkManifest(name string) error {
 	}
 	for _, o := range objs {
 		switch ns := o.GetNamespace(); ns {
-		case "", s.target.Namespace:
-		case s.target.ChaosNamespace:
+		case s.target.Namespace, s.target.ChaosNamespace:
+		case "":
+			return fmt.Errorf("%s: %s names no namespace; set namespace to \"{{ .ChaosNamespace }}\" for fault-injection objects, or \"{{ .Namespace }}\"", name, kube.RefOf(o))
 		default:
 			return fmt.Errorf("%s: %s is in namespace %q; use the target's namespace or {{ .ChaosNamespace }}", name, kube.RefOf(o), ns)
 		}
