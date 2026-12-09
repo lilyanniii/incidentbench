@@ -84,7 +84,8 @@ contestant.
  │ ns inference (the target)                                         │
  │   loadgen ──▶ inference-api ×2 ──HTTPS──▶ feature-store           │
  │                 │ hot-reloaded ConfigMap     │ TLS Secret          │
- │ ns monitoring: Prometheus, Grafana   ns chaos-mesh: Chaos Mesh    │
+ │ ns monitoring: Prometheus, Grafana                                │
+ │ ns incidentbench-system: netfault node agent (network faults)     │
  └───────────────────────────────────────────────────────────────────┘
         ▲ inject / revert (client-go)          ▲ read-only queries
    incidentbench (Go) ──── request JSON ───▶ contestants (any language)
@@ -98,7 +99,7 @@ kubectl, helm, Go 1.22+, Python 3.10+, and about 6 GB of free RAM. Run
 `make check-tools` to verify.
 
 ```bash
-make up          # kind cluster, Prometheus, Chaos Mesh, the target workload (~6 min)
+make up          # kind cluster, Prometheus, network agent, the target workload (~6 min)
 make health      # should print "healthy" about a minute after up finishes
 make scenarios   # list what's available
 
@@ -191,8 +192,9 @@ separately.
 
 A scenario is a folder with a `scenario.yaml`: the incident and its
 postmortem link, the symptom-only alert, inject steps (`apply`, `patch`,
-`delete`, `copy`, `restart`), and the answer. Revert is automatic: the runner
-snapshots everything the steps touch and restores it afterwards. Each scenario
+`delete`, `copy`, `restart`, `network`), and the answer. Revert is automatic:
+the runner snapshots every object the steps touch and restores it afterwards,
+and it clears network faults from every pod they were added to. Each scenario
 also lists `checks`, and `make verify` injects it with no contestants and
 proves it leaves that evidence. See
 [docs/scenarios.md](docs/scenarios.md). Your own workload instead of the
@@ -207,7 +209,7 @@ reference target: [docs/targets.md](docs/targets.md).
 | `protocol/` | Category list and JSON Schemas for request and diagnosis |
 | `contestants/` | The rules baseline and the reference agent |
 | `target/` | The reference workload: inference-api, feature-store, loadgen, manifests, Grafana dashboard |
-| `cluster/` | kind, kube-prometheus-stack and Chaos Mesh configuration |
+| `cluster/` | kind and kube-prometheus-stack configuration, and `netfault`, the node agent for network faults |
 | `docs/` | Protocol, scenario authoring, custom targets |
 
 ## Limits, stated plainly
@@ -220,18 +222,18 @@ reference target: [docs/targets.md](docs/targets.md).
   `scenarios/`. The benchmark relies on the fair-play rules in
   [docs/protocol.md](docs/protocol.md), as most benchmarks do.
 - **Contestants get the bench's own credentials.** The runner records its
-  writes under kubectl's field managers and keeps Chaos Mesh experiments out
-  of the target's namespace, so ordinary objects and events there don't name
-  the fault. Network scenarios still leave two traces, measured by
-  `make verify`: Chaos Mesh keeps a `PodNetworkChaos` object next to each
-  affected pod, and it emits Events about that object into the target's
-  namespace. The Events' kind and timestamps reveal a network fault and its
-  onset, and the object outlives the revert. This is not hypothetical: in a
-  sample run, the `claude-code` contestant cited the `PodNetworkChaos` Event
-  as its first evidence for packet loss, so its network-scenario results
-  are not clean. Credentials limited to core and
-  apps resources would hide the object but not the Events. Closing this
-  needs network faults injected without Chaos Mesh.
+  writes under kubectl's field managers, so objects in the target's namespace
+  don't name the bench. Network faults come from `netfault`, a node agent in
+  its own namespace. It changes packet handling inside the target pods'
+  network namespaces and writes nothing to the Kubernetes API, so no object
+  or Event in the target's namespace names it. `make verify` fails a scenario
+  that leaves an Event there about anything outside the core and apps API
+  groups. A contestant with permission to list other namespaces could still
+  find the agent's DaemonSet, though not when or where it acted.
+  Network-scenario results recorded up to 2026-12-08, when Chaos Mesh
+  injected network faults, are not clean. Chaos Mesh emitted Events about its
+  `PodNetworkChaos` objects into the target's namespace, and in a sample run
+  the `claude-code` contestant cited one as its first evidence for packet loss.
 - **One workload shape.** Scenarios are written against roles, so they port,
   but every target needs its own health checks and capabilities.
 

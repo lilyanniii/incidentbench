@@ -77,63 +77,38 @@ func TestTemplatesUseTargetNames(t *testing.T) {
 	t.Fatal("selector scenario not found")
 }
 
-// Chaos Mesh experiments and the events they emit would name the fault if they
-// sat in the namespace contestants investigate.
-func TestChaosObjectsStayOutOfTheTargetNamespace(t *testing.T) {
-	found := 0
-	for _, s := range load(t) {
-		for _, st := range s.Inject {
-			if st.Apply == "" {
-				continue
-			}
-			b, err := s.RenderFile(st.Apply)
-			if err != nil {
-				t.Fatal(err)
-			}
-			objs, err := kube.ParseManifests(b)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, o := range objs {
-				if !strings.HasSuffix(o.GroupVersionKind().Group, "chaos-mesh.org") {
-					continue
-				}
-				found++
-				if o.GetNamespace() != "chaos-mesh" {
-					t.Errorf("%s: %s is in namespace %q, want chaos-mesh", s.ID, kube.RefOf(o), o.GetNamespace())
-				}
-			}
-		}
-	}
-	if found == 0 {
-		t.Fatal("no Chaos Mesh objects found; the test checks nothing")
-	}
-}
-
-// fixture writes a one-step scenario around the given checks and manifest
-// namespace, and loads it against a small target.
-func fixture(t *testing.T, chaosNS, namespace, checks string) error {
+// fixture writes a scenario with the given inject steps and checks, plus a
+// ConfigMap manifest m.yaml in the given namespace, and loads it against a
+// small target that has a network agent.
+func fixture(t *testing.T, inject, namespace, checks string) error {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "s")
 	write(t, filepath.Join(dir, "scenario.yaml"), `id: s
 incident: {company: X, references: ["https://example.com"]}
 trigger: {alertname: A, summary: s}
-inject: [{apply: m.yaml}]
+inject: `+inject+`
 answer: {category: network_partition, components: [x]}
 checks:
 `+checks)
 	write(t, filepath.Join(dir, "m.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: m\n  namespace: "+namespace+"\n")
 	tgt := &config.Target{
-		Name: "t", Namespace: "inference", ChaosNamespace: chaosNS,
-		Workloads: []config.Workload{{Name: "api", Role: "service", Labels: map[string]string{"app": "api"}}},
-		Signals:   map[string]string{"error_ratio": "sum(errors)"},
+		Name: "t", Namespace: "inference",
+		NetworkAgent: &config.NetworkAgent{Namespace: "agent", Labels: map[string]string{"app": "netfault"}},
+		Workloads: []config.Workload{
+			{Name: "api", Role: "service", Labels: map[string]string{"app": "api"}},
+			{Name: "db", Role: "dependency", Labels: map[string]string{"app": "db"}},
+		},
+		Signals: map[string]string{"error_ratio": "sum(errors)"},
 	}
 	cats := []protocol.Category{{ID: "network_partition"}, {ID: protocol.NoFault}}
 	_, err := scenario.Load(dir, tgt, cats)
 	return err
 }
 
-const okCheck = "  - {name: errors, query: '{{ .Signals.error_ratio }}', min: 0.5}\n"
+const (
+	okCheck = "  - {name: errors, query: '{{ .Signals.error_ratio }}', min: 0.5}\n"
+	applyM  = "[{apply: m.yaml}]"
+)
 
 func wantErr(t *testing.T, err error, want string) {
 	t.Helper()
@@ -147,20 +122,64 @@ func wantErr(t *testing.T, err error, want string) {
 
 func TestManifestNamespacesAreChecked(t *testing.T) {
 	for _, c := range []struct {
-		name, chaosNS, namespace, wantErr string
+		name, namespace, wantErr string
 	}{
-		{"target namespace", "chaos-mesh", "inference", ""},
-		{"chaos namespace", "chaos-mesh", `"{{ .ChaosNamespace }}"`, ""},
-		// Left out, the API server would put the object in the target's
-		// namespace, where contestants look.
-		{"no namespace", "chaos-mesh", `""`, "names no namespace"},
-		{"other namespace", "chaos-mesh", "kube-system", `namespace "kube-system"`},
-		{"chaos namespace unset", "", `"{{ .ChaosNamespace }}"`, "sets no chaos_namespace"},
+		{"target namespace", "inference", ""},
+		{"templated target namespace", `"{{ .Namespace }}"`, ""},
+		// Left out, the API server would pick the namespace instead of the scenario.
+		{"no namespace", `""`, `namespace ""`},
+		{"other namespace", "kube-system", `namespace "kube-system"`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			wantErr(t, fixture(t, c.chaosNS, c.namespace, okCheck), c.wantErr)
+			wantErr(t, fixture(t, applyM, c.namespace, okCheck), c.wantErr)
 		})
 	}
+}
+
+func TestNetworkStepsAreValidated(t *testing.T) {
+	for _, c := range []struct{ name, inject, wantErr string }{
+		{"loss", "[{network: {role: dependency, loss: {percent: 35, correlation: 25}}}]", ""},
+		{"loss without correlation", "[{network: {role: dependency, loss: {percent: 10}}}]", ""},
+		{"block all", "[{network: {role: dependency, block: {peer: service, mode: all}}}]", ""},
+		{"block one", "[{network: {role: dependency, block: {peer: service, mode: one}}}]", ""},
+		{"block, mode left out", "[{network: {role: dependency, block: {peer: service}}}]", ""},
+		{"neither loss nor block", "[{network: {role: dependency}}]", "exactly one of loss or block"},
+		{"both loss and block", "[{network: {role: dependency, loss: {percent: 5}, block: {peer: service}}}]", "exactly one of loss or block"},
+		{"unknown role", "[{network: {role: cache, loss: {percent: 5}}}]", `role "cache"`},
+		{"unknown peer", "[{network: {role: dependency, block: {peer: cache}}}]", `block.peer "cache"`},
+		{"peer is the role", "[{network: {role: dependency, block: {peer: dependency}}}]", "must differ"},
+		{"percent 0", "[{network: {role: dependency, loss: {percent: 0}}}]", "loss.percent is 0"},
+		{"percent over 100", "[{network: {role: dependency, loss: {percent: 101}}}]", "loss.percent is 101"},
+		{"correlation over 100", "[{network: {role: dependency, loss: {percent: 5, correlation: 101}}}]", "loss.correlation is 101"},
+		{"unknown mode", "[{network: {role: dependency, block: {peer: service, mode: some}}}]", `block.mode is "some"`},
+		{"unknown field", "[{network: {role: dependency, loss: {percent: 5, jitter: 3}}}]", "jitter"},
+		{"network and apply in one step", "[{apply: m.yaml, network: {role: dependency, loss: {percent: 5}}}]", "set exactly one of"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			wantErr(t, fixture(t, c.inject, "inference", okCheck), c.wantErr)
+		})
+	}
+}
+
+// Cleanup runs after revert, so a network fault there would outlive the run.
+func TestNetworkStepsAreNotAllowedInCleanup(t *testing.T) {
+	err := fixture(t, applyM+"\ncleanup: [{network: {role: dependency, loss: {percent: 5}}}]", "inference", okCheck)
+	wantErr(t, err, "network steps belong in inject")
+}
+
+func TestNetworkStepsNeedANetworkAgent(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "s")
+	write(t, filepath.Join(dir, "scenario.yaml"), `id: s
+incident: {company: X, references: ["https://example.com"]}
+trigger: {alertname: A, summary: s}
+inject: [{network: {role: service, loss: {percent: 5}}}]
+answer: {category: network_partition, components: [x]}
+checks: [{name: l, log: {role: service, contains: x}}]
+`)
+	tgt := &config.Target{Name: "t", Namespace: "inference",
+		Workloads: []config.Workload{{Name: "api", Role: "service", Labels: map[string]string{"app": "api"}}}}
+	_, err := scenario.Load(dir, tgt, []protocol.Category{{ID: "network_partition"}})
+	wantErr(t, err, "sets no network_agent")
 }
 
 func TestChecksAreValidated(t *testing.T) {
@@ -172,11 +191,11 @@ func TestChecksAreValidated(t *testing.T) {
 		{"neither query nor log", "  - {name: n}\n", "exactly one of query or log"},
 		{"both query and log", "  - {name: n, query: x, min: 1, log: {role: service, contains: y}}\n", "exactly one of query or log"},
 		{"query without bounds", "  - {name: n, query: x}\n", "needs min, max or both"},
-		{"unknown role", "  - {name: n, log: {role: dependency, contains: y}}\n", `log.role "dependency"`},
+		{"unknown role", "  - {name: n, log: {role: cache, contains: y}}\n", `log.role "cache"`},
 		{"unknown signal", "  - {name: n, query: '{{ .Signals.nope }}', min: 1}\n", "nope"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			wantErr(t, fixture(t, "", "inference", c.checks), c.wantErr)
+			wantErr(t, fixture(t, applyM, "inference", c.checks), c.wantErr)
 		})
 	}
 }

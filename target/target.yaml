@@ -18,11 +18,13 @@ description: >-
 capabilities:
   - hot-reload-config     # inference-api reloads its ConfigMap without a restart
   - tls-dependency        # inference-api calls feature-store over verified TLS
-  - chaos-mesh            # Chaos Mesh is installed for network faults
 
-# Scenarios put fault-injection objects (Chaos Mesh experiments) here, so the
-# experiments and their events are not in the namespace contestants inspect.
-chaos_namespace: chaos-mesh
+# The node agent that network steps run through (cluster/netfault, installed by
+# `make network-agent`). It runs outside the namespace contestants inspect and
+# writes nothing to the Kubernetes API.
+network_agent:
+  namespace: incidentbench-system
+  labels: { app: netfault }
 
 workloads:
   - name: inference-api

@@ -10,14 +10,12 @@ import (
 	"incidentbench/internal/scenario"
 )
 
-// CheckStatus is the outcome of one verification check. WARN reports a known
-// limit without failing the run.
+// CheckStatus is the outcome of one verification check.
 type CheckStatus string
 
 const (
 	Pass CheckStatus = "PASS"
 	Fail CheckStatus = "FAIL"
-	Warn CheckStatus = "WARN"
 )
 
 type CheckResult struct {
@@ -40,7 +38,7 @@ func (r *Runner) Verify(ctx context.Context, s *scenario.Scenario, stable, recov
 		return nil, fmt.Errorf("target never became healthy: %w", err)
 	}
 
-	snaps, injectedAt, err := r.Inject(ctx, s)
+	undo, injectedAt, err := r.Inject(ctx, s)
 	reverted := false
 	revert := func() error {
 		if reverted {
@@ -49,7 +47,7 @@ func (r *Runner) Verify(ctx context.Context, s *scenario.Scenario, stable, recov
 		reverted = true
 		rctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
-		return r.Revert(rctx, s, snaps)
+		return r.Revert(rctx, s, undo)
 	}
 	defer func() {
 		if rerr := revert(); rerr != nil {
@@ -68,7 +66,7 @@ func (r *Runner) Verify(ctx context.Context, s *scenario.Scenario, stable, recov
 	for _, c := range s.Checks {
 		out = append(out, r.runCheck(ctx, c, injectedAt))
 	}
-	out = append(out, r.leakChecks(ctx, s)...)
+	out = append(out, r.leakChecks(ctx)...)
 
 	if err := revert(); err != nil {
 		return out, fmt.Errorf("revert: %w", err)
@@ -112,8 +110,8 @@ func (r *Runner) runCheck(ctx context.Context, c scenario.Check, since time.Time
 }
 
 // leakChecks look at the target's namespace the way a contestant would and
-// fail if it names the bench or the fault's own objects.
-func (r *Runner) leakChecks(ctx context.Context, s *scenario.Scenario) []CheckResult {
+// fail if it names the bench or a fault-injection tool.
+func (r *Runner) leakChecks(ctx context.Context) []CheckResult {
 	var out []CheckResult
 
 	managers, err := r.Kube.FieldManagers(ctx)
@@ -133,66 +131,26 @@ func (r *Runner) leakChecks(ctx context.Context, s *scenario.Scenario) []CheckRe
 		}
 	}
 
-	// API groups of objects the scenario put outside the target's namespace,
-	// such as chaos-mesh.org for a Chaos Mesh experiment.
-	refs, err := r.refs(s)
-	if err != nil {
-		return append(out, CheckResult{"fault objects out of sight", Fail, err.Error()})
-	}
-	groups := map[string]bool{}
-	for _, ref := range refs {
-		if ref.Namespace != "" && ref.Namespace != r.Target.Namespace {
-			groups[apiGroup(ref.APIVersion)] = true
-		}
-	}
-	if len(groups) == 0 {
-		return out
-	}
-
+	// The workloads contestants investigate are core and apps objects, and
+	// those are what Kubernetes' own controllers emit Events about. An Event
+	// about any other kind comes from an extension, such as a fault tool's
+	// custom resource: Chaos Mesh's PodNetworkChaos Events named the fault and
+	// its onset here.
+	const name = "no events about objects outside core and apps"
 	events, err := r.Kube.EventObjects(ctx)
 	if err != nil {
-		return append(out, CheckResult{"no events about fault objects", Fail, err.Error()})
+		return append(out, CheckResult{name, Fail, err.Error()})
 	}
-	// Events about the scenario's own objects are a leak the runner controls.
-	// Events about objects the fault tool creates by itself in the target's
-	// namespace (Chaos Mesh's per-pod PodNetworkChaos) are a known limit of
-	// the tool, reported as a warning every run.
-	own := map[string]bool{}
-	for _, ref := range refs {
-		own[ref.Kind+"/"+ref.Name] = true
-	}
-	var leaked, tool []string
+	var foreign []string
 	for _, e := range events {
-		switch {
-		case own[e.Kind+"/"+e.Name]:
-			leaked = append(leaked, e.String())
-		case groups[apiGroup(e.APIVersion)]:
-			tool = append(tool, e.String())
+		if g := apiGroup(e.APIVersion); g != "" && g != "apps" {
+			foreign = append(foreign, e.APIVersion+" "+e.String())
 		}
 	}
-	if len(leaked) > 0 {
-		out = append(out, CheckResult{"no events about the scenario's objects", Fail, strings.Join(first(leaked, 3), "; ")})
-	} else {
-		out = append(out, CheckResult{"no events about the scenario's objects", Pass, fmt.Sprintf("%d events in %s", len(events), r.Target.Namespace)})
+	if len(foreign) > 0 {
+		return append(out, CheckResult{name, Fail, fmt.Sprintf("%d, e.g. %s", len(foreign), strings.Join(first(foreign, 3), "; "))})
 	}
-	if len(tool) > 0 {
-		out = append(out, CheckResult{"events about fault-tool objects", Warn,
-			fmt.Sprintf("%d, e.g. %s: they reveal the fault and its timing (see README limits)", len(tool), tool[0])})
-	}
-
-	for g := range groups {
-		counts, err := r.Kube.CountInGroup(ctx, g)
-		name := g + " objects in " + r.Target.Namespace
-		switch {
-		case err != nil:
-			out = append(out, CheckResult{name, Fail, err.Error()})
-		case len(counts) > 0:
-			out = append(out, CheckResult{name, Warn, fmt.Sprintf("%v, visible to a contestant allowed to read %s (see README limits)", counts, g)})
-		default:
-			out = append(out, CheckResult{name, Pass, "none"})
-		}
-	}
-	return out
+	return append(out, CheckResult{name, Pass, fmt.Sprintf("%d events in %s", len(events), r.Target.Namespace)})
 }
 
 func apiGroup(apiVersion string) string {

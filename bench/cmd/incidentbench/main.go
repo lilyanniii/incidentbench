@@ -129,12 +129,15 @@ func load(cfgPath, kctx string) (*env, error) {
 	return &env{bench: b, target: t, cats: cats, context: t.KubeContext}, nil
 }
 
+// selectAll, as a list of scenarios or contestants, selects every one.
+const selectAll = "all"
+
 func (e *env) scenarios(filter string) ([]*scenario.Scenario, error) {
 	all, err := scenario.LoadAll(e.bench.Path(e.bench.Scenarios), e.target, e.cats)
 	if err != nil {
 		return nil, err
 	}
-	if filter == "" || filter == "all" {
+	if filter == "" || filter == selectAll {
 		return all, nil
 	}
 	var out []*scenario.Scenario
@@ -166,7 +169,7 @@ func (e *env) runner(contestants []contestant.Contestant, opts runner.Options) (
 
 func (e *env) contestants(filter string) ([]contestant.Contestant, error) {
 	var names []string
-	if filter == "" || filter == "all" {
+	if filter == "" || filter == selectAll {
 		for _, c := range e.bench.Contestants {
 			names = append(names, c.Name)
 		}
@@ -359,11 +362,11 @@ func cmdInject(ctx context.Context, e *env, args []string) (err error) {
 	if err != nil {
 		return err
 	}
-	snaps, at, err := r.Inject(ctx, s)
+	undo, at, err := r.Inject(ctx, s)
 	defer func() {
 		rctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
-		if rerr := r.Revert(rctx, s, snaps); rerr != nil {
+		if rerr := r.Revert(rctx, s, undo); rerr != nil {
 			err = errors.Join(err, fmt.Errorf("revert: %w", rerr))
 			return
 		}

@@ -1,7 +1,7 @@
 // Package kube wraps client-go for the few things the runner does to a cluster:
-// apply/patch/delete arbitrary objects (including Chaos Mesh CRDs) through the
-// dynamic client, snapshot objects before a scenario touches them, restore them
-// afterwards, and wait for Deployments to become healthy.
+// apply/patch/delete arbitrary objects through the dynamic client, snapshot
+// objects before a scenario touches them, restore them afterwards, run a
+// command in a pod, and wait for Deployments to become healthy.
 package kube
 
 import (
@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"time"
 
@@ -25,9 +26,11 @@ import (
 	"k8s.io/client-go/discovery/cached/memory"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/restmapper"
 	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/client-go/tools/remotecommand"
 )
 
 // Contestants read managedFields to see who changed an object and when. A
@@ -49,6 +52,7 @@ const userAgent = "kubectl/v1.31.4 (linux/amd64) kubernetes/a78aa47"
 
 type Client struct {
 	Namespace string
+	cfg       *rest.Config
 	dyn       dynamic.Interface
 	mapper    meta.ResettableRESTMapper
 	CS        kubernetes.Interface
@@ -77,7 +81,7 @@ func newForConfig(cfg *rest.Config, namespace string) (*Client, error) {
 		return nil, err
 	}
 	mapper := restmapper.NewDeferredDiscoveryRESTMapper(memory.NewMemCacheClient(cs.Discovery()))
-	return &Client{Namespace: namespace, dyn: dyn, mapper: mapper, CS: cs}, nil
+	return &Client{Namespace: namespace, cfg: cfg, dyn: dyn, mapper: mapper, CS: cs}, nil
 }
 
 // Ref identifies a namespaced object. APIVersion may be empty for common kinds.
@@ -114,7 +118,7 @@ func (c *Client) resource(apiVersion, kind, namespace string) (dynamic.ResourceI
 	}
 	m, err := c.mapper.RESTMapping(schema.GroupKind{Group: gv.Group, Kind: kind}, gv.Version)
 	if err != nil {
-		// CRDs installed after the client was built (Chaos Mesh) need a fresh discovery.
+		// CRDs installed after the client was built need a fresh discovery.
 		c.mapper.Reset()
 		if m, err = c.mapper.RESTMapping(schema.GroupKind{Group: gv.Group, Kind: kind}, gv.Version); err != nil {
 			return nil, fmt.Errorf("resolve %s %s: %w", apiVersion, kind, err)
@@ -383,6 +387,51 @@ func (c *Client) DeletePods(ctx context.Context, names []string) error {
 	return errors.Join(errs...)
 }
 
+// ---------- pods ----------
+
+// Pod is a running pod, with what the runner needs to fault its network.
+type Pod struct {
+	Name string
+	UID  string
+	Node string
+	IP   string
+}
+
+// RunningPods lists the pods matching selector in namespace (the client's when
+// empty) that are running and not being deleted.
+func (c *Client) RunningPods(ctx context.Context, namespace, selector string) ([]Pod, error) {
+	if namespace == "" {
+		namespace = c.Namespace
+	}
+	list, err := c.CS.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
+	if err != nil {
+		return nil, err
+	}
+	var out []Pod
+	for _, p := range list.Items {
+		if p.Status.Phase == corev1.PodRunning && p.DeletionTimestamp == nil {
+			out = append(out, Pod{Name: p.Name, UID: string(p.UID), Node: p.Spec.NodeName, IP: p.Status.PodIP})
+		}
+	}
+	return out, nil
+}
+
+// Exec runs a command in a pod's default container. On a non-zero exit the
+// error carries the command's output.
+func (c *Client) Exec(ctx context.Context, namespace, pod string, cmd []string) (string, error) {
+	req := c.CS.CoreV1().RESTClient().Post().Resource("pods").Namespace(namespace).Name(pod).SubResource("exec").
+		VersionedParams(&corev1.PodExecOptions{Command: cmd, Stdout: true, Stderr: true}, scheme.ParameterCodec)
+	ex, err := remotecommand.NewSPDYExecutor(c.cfg, http.MethodPost, req.URL())
+	if err != nil {
+		return "", err
+	}
+	var out bytes.Buffer
+	if err := ex.StreamWithContext(ctx, remotecommand.StreamOptions{Stdout: &out, Stderr: &out}); err != nil {
+		return out.String(), fmt.Errorf("exec %s in %s/%s: %w: %s", strings.Join(cmd, " "), namespace, pod, err, strings.TrimSpace(out.String()))
+	}
+	return out.String(), nil
+}
+
 // ---------- verification ----------
 // These read the cluster the way a contestant would, so `incidentbench verify`
 // can check what a scenario leaves behind.
@@ -477,43 +526,6 @@ func (c *Client) EventObjects(ctx context.Context) ([]Ref, error) {
 	for _, e := range evs.Items {
 		o := e.InvolvedObject
 		out = append(out, Ref{APIVersion: o.APIVersion, Kind: o.Kind, Name: o.Name, Namespace: o.Namespace})
-	}
-	return out, nil
-}
-
-// CountInGroup counts the objects of each namespaced resource of an API group
-// in the namespace, e.g. {"podnetworkchaos": 2} for chaos-mesh.org.
-func (c *Client) CountInGroup(ctx context.Context, group string) (map[string]int, error) {
-	groups, err := c.CS.Discovery().ServerGroups()
-	if err != nil {
-		return nil, err
-	}
-	out := map[string]int{}
-	for _, g := range groups.Groups {
-		if g.Name != group {
-			continue
-		}
-		gv := g.PreferredVersion.GroupVersion
-		list, err := c.CS.Discovery().ServerResourcesForGroupVersion(gv)
-		if err != nil {
-			return nil, err
-		}
-		v, err := schema.ParseGroupVersion(gv)
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range list.APIResources {
-			if !r.Namespaced || strings.Contains(r.Name, "/") { // skip subresources such as status
-				continue
-			}
-			objs, err := c.dyn.Resource(v.WithResource(r.Name)).Namespace(c.Namespace).List(ctx, metav1.ListOptions{})
-			if err != nil {
-				return nil, fmt.Errorf("list %s: %w", r.Name, err)
-			}
-			if n := len(objs.Items); n > 0 {
-				out[r.Name] = n
-			}
-		}
 	}
 	return out, nil
 }

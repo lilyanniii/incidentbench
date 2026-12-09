@@ -20,15 +20,18 @@ To point IncidentBench at a different workload:
      `error_ratio` and `dependency_served_rate`. Copy the reference target's
      list and rewrite each expression for your metrics. `incidentbench
      validate` names any signal a scenario needs and your file lacks.
-   - `chaos_namespace`: where Chaos Mesh is installed, if it is. Network
-     scenarios put their experiments there, out of the namespace contestants
-     investigate.
+   - `network_agent`: the namespace and labels of the `netfault` node agent
+     that runs scenarios' `network` steps. Deploy
+     [cluster/netfault](../cluster/netfault/daemonset.yaml) to your cluster
+     (`make network-agent` does it on kind), outside the namespace contestants
+     investigate. Scenarios with a `network` step fail to load without it.
 2. **Point `bench.yaml` at it** with `target: path/to/your-target.yaml`.
 3. **Run `incidentbench validate`.** It renders every scenario against your
    target and tells you what's missing.
 
-Scenarios that only touch Kubernetes objects (DNS, selector, partition, packet
-loss) work on any target with `service` and `dependency` roles. The
+Scenarios that only touch Kubernetes objects or the network (DNS, selector,
+partition, packet loss) work on any target with `service` and `dependency`
+roles. The
 config-push scenarios need a service that hot-reloads a ConfigMap and fails in
 the documented way, which is why they `require: [hot-reload-config]`.
 

@@ -20,8 +20,6 @@ incident:
     itself is healthy and fast. Not reproduced: the traffic surge and
     autoscaling dynamics.
 
-requires: [chaos-mesh]
-
 trigger:
   alertname: HighLatency
   severity: warning
@@ -33,7 +31,7 @@ timing:
   investigate_timeout: 10m
 
 inject:
-  - apply: loss.yaml
+  - network: { role: dependency, loss: { percent: 35, correlation: 25 } }
 
 answer:
   category: network_degradation

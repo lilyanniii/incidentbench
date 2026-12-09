@@ -65,8 +65,8 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// newTestRunner wires a Runner to a fakeAPI and one command contestant.
-func newTestRunner(t *testing.T, f *fakeAPI, cmd ...string) *Runner {
+// newTestRunner wires a Runner to a fake API server and one command contestant.
+func newTestRunner(t *testing.T, f http.Handler, cmd ...string) *Runner {
 	t.Helper()
 	ts := httptest.NewServer(f)
 	t.Cleanup(ts.Close)

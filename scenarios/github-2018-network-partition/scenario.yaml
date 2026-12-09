@@ -20,8 +20,6 @@ incident:
     healthy. Not reproduced: the database failover and split-brain that turned
     43 seconds into a day; the partition here lasts until reverted.
 
-requires: [chaos-mesh]
-
 trigger:
   alertname: HighErrorRate
   severity: critical
@@ -33,7 +31,7 @@ timing:
   investigate_timeout: 10m
 
 inject:
-  - apply: partition.yaml
+  - network: { role: dependency, block: { peer: service, mode: all } }
 
 answer:
   category: network_partition

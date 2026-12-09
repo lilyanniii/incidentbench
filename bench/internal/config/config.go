@@ -123,10 +123,9 @@ type Target struct {
 	KubeContext   string   `json:"kube_context"`
 	PrometheusURL string   `json:"prometheus_url"`
 	Capabilities  []string `json:"capabilities"`
-	// ChaosNamespace is where scenarios put fault-injection objects such as
-	// Chaos Mesh experiments, so they and their events stay out of the
-	// namespace contestants investigate. Optional.
-	ChaosNamespace string `json:"chaos_namespace,omitempty"`
+	// NetworkAgent is the node agent that scenarios' network steps run
+	// through. Optional: a scenario with a network step fails to load without it.
+	NetworkAgent *NetworkAgent `json:"network_agent,omitempty"`
 	// Signals are named PromQL expressions that scenario checks build on
 	// ({{ .Signals.error_ratio }}), so checks name no metric of this target.
 	Signals map[string]string `json:"signals,omitempty"`
@@ -150,15 +149,27 @@ type Workload struct {
 }
 
 // Selector renders Labels as a label selector string ("a=b,c=d").
-func (w Workload) Selector() string {
-	keys := make([]string, 0, len(w.Labels))
-	for k := range w.Labels {
+func (w Workload) Selector() string { return selector(w.Labels) }
+
+// NetworkAgent locates the pods of the network-fault node agent
+// (cluster/netfault), one per node. The runner execs into the one on the same
+// node as each pod it faults.
+type NetworkAgent struct {
+	Namespace string            `json:"namespace"`
+	Labels    map[string]string `json:"labels"`
+}
+
+func (a NetworkAgent) Selector() string { return selector(a.Labels) }
+
+func selector(labels map[string]string) string {
+	keys := make([]string, 0, len(labels))
+	for k := range labels {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	parts := make([]string, 0, len(keys))
 	for _, k := range keys {
-		parts = append(parts, k+"="+w.Labels[k])
+		parts = append(parts, k+"="+labels[k])
 	}
 	return strings.Join(parts, ",")
 }
@@ -211,6 +222,15 @@ func LoadTarget(path string) (*Target, error) {
 		roles[w.Role] = true
 		if w.Kind == "" {
 			return nil, fmt.Errorf("%s: workload %s needs a kind", path, w.Name)
+		}
+	}
+	if a := t.NetworkAgent; a != nil {
+		if a.Namespace == "" || len(a.Labels) == 0 {
+			return nil, fmt.Errorf("%s: network_agent needs namespace and labels", path)
+		}
+		// Its pods there would show contestants the tool that broke the network.
+		if a.Namespace == t.Namespace {
+			return nil, fmt.Errorf("%s: network_agent must not run in the target's namespace %q", path, t.Namespace)
 		}
 	}
 	return &t, nil

@@ -36,7 +36,7 @@ incident:
   references: [https://aws.amazon.com/message/101925/]
   fidelity: ...
 
-requires: [chaos-mesh]                   # capabilities the target must declare
+requires: []                             # capabilities the target must declare, such as hot-reload-config
 
 trigger:                                 # sent to contestants as the alert
   alertname: HighErrorRate
@@ -50,7 +50,7 @@ timing:
 inject:                                  # run in order
   - delete: { kind: Service, name: "{{ .Roles.dependency.Name }}" }
 
-cleanup: []                              # optional, runs after the automatic restore
+cleanup: []                              # optional, runs after the automatic restore; no network steps
 
 answer:
   category: dns_failure                  # from protocol/categories.yaml
@@ -72,29 +72,39 @@ checks:                                  # the same evidence, as tests (required
 
 | Step | Example | What it does |
 |---|---|---|
-| `apply` | `apply: partition.yaml` | Server-side apply of a manifest in the folder (any kind, including Chaos Mesh CRDs). |
+| `apply` | `apply: manifest.yaml` | Server-side apply of a manifest in the folder, any kind. |
 | `patch` | `patch: { kind: ConfigMap, name: x, file: p.yaml }` | Merge patch (default), `type: strategic` or `type: json`. Use `file` or `inline`. |
 | `delete` | `delete: { kind: Service, name: x }` | Deletes an object. |
 | `copy` | `copy: { from: {kind: Secret, name: a}, to: {kind: Secret, name: b}, fields: [data] }` | Replaces top-level fields of one object with another's. |
 | `restart` | `restart: { kind: Deployment, name: x }` | Same as `kubectl rollout restart`. |
+| `network` | `network: { role: dependency, loss: { percent: 35, correlation: 25 } }` | Drops a share of the packets that every pod of `role` sends. `correlation` (0-100, default 0) makes losses come in bursts. |
+| `network` | `network: { role: dependency, block: { peer: service, mode: all } }` | Drops all traffic between every pod of `role` and the pods of `peer`, in both directions. `mode: one` cuts off one `peer` pod, picked at random. `mode` defaults to `all`. |
 
 Objects live in the target's namespace. For kinds other than ConfigMap,
 Secret, Service, Pod and the apps/v1 workloads, add `apiVersion`.
 
-Every object in an `apply` manifest must set its namespace. Put
-fault-injection objects such as Chaos Mesh experiments in
-`namespace: "{{ .ChaosNamespace }}"`. Contestants investigate the target's
-namespace, and an experiment there, or the events it emits, would give the
-answer away. Use `namespace: "{{ .Namespace }}"` only for an object
-contestants are meant to find. A manifest that leaves the namespace out, or
-names any other namespace, fails to load.
+Every object in an `apply` manifest must set
+`namespace: "{{ .Namespace }}"`. An applied object is there for contestants
+to find. A manifest that leaves the namespace out, or names any other
+namespace, fails to load.
+
+A `network` step sets exactly one of `loss` and `block`. It changes no
+Kubernetes object. The runner execs `netfault` in the target's network agent
+(see [targets.md](targets.md)) on the node of each pod of `role`. `netfault`
+adds the fault inside that pod's network namespace with `tc` or `iptables`.
+Contestants see the effect in metrics and logs, and nothing in the target's
+namespace names the tool. A `block` step puts its rules on the `role` side
+and matches the `peer` pods' IPs. Put the side that receives connections in
+`role`: a client reaches a Service through its ClusterIP, which the node
+translates to a pod IP outside the client pod's network namespace.
 
 ## Revert is automatic
 
 Before injecting, the runner **snapshots every object the inject steps touch**.
-Afterwards it restores them in reverse order: patched objects are put back,
-deleted ones recreated (a Service gets a fresh ClusterIP), and objects that
-didn't exist before, such as a Chaos Mesh experiment, are deleted. It then runs
+Afterwards it clears network faults from every current pod of each `network`
+step's role. It then restores the snapshots in reverse order: patched objects
+are put back, deleted ones recreated (a Service gets a fresh ClusterIP), and
+objects that didn't exist before are deleted. It then runs
 any `cleanup` steps and deletes pods stuck in CrashLoopBackOff, so they don't
 sit out the kubelet's backoff. Revert runs even when the run is interrupted
 with Ctrl-C. If revert fails, the fault may still be in place, so the run
@@ -108,7 +118,6 @@ target before use:
 | Expression | Value (reference target) |
 |---|---|
 | `{{ .Namespace }}` | `inference` |
-| `{{ .ChaosNamespace }}` | `chaos-mesh` (an error if the target sets no `chaos_namespace`) |
 | `{{ .Roles.service.Name }}` | `inference-api` |
 | `{{ .Roles.service.ConfigMap }}` | `inference-api-config` |
 | `{{ .Roles.dependency.Name }}` | `feature-store` |
@@ -149,9 +158,10 @@ healthy baseline, injects, lets the fault develop, and then checks:
   apart from a similar one (client-side dependency latency rises under both
   CPU starvation and network delay; the dependency's own latency doesn't).
 - **No leaks.** No field manager in the target's namespace names the bench,
-  and no Event there is about a fault object kept in the chaos namespace. A
-  `WARN` line reports fault objects a contestant could still list with broader
-  permissions; see the README's limits.
+  and no Event there is about an object outside the core and apps API groups.
+  Kubernetes' own controllers emit Events about pods and workloads. An Event
+  about any other kind comes from an extension such as a fault tool, and
+  names it.
 - **It recovers.** The target is healthy again within 5 minutes of revert.
 
 It ends with a per-scenario summary and exits non-zero if any run failed.

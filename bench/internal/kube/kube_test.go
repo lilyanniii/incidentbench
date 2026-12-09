@@ -29,16 +29,13 @@ type request struct{ method, path, userAgent, fieldManager string }
 var discovery = map[string]string{
 	"/api": `{"kind":"APIVersions","versions":["v1"]}`,
 	"/apis": `{"kind":"APIGroupList","apiVersion":"v1","groups":[
-		{"name":"apps","versions":[{"groupVersion":"apps/v1","version":"v1"}],"preferredVersion":{"groupVersion":"apps/v1","version":"v1"}},
-		{"name":"chaos-mesh.org","versions":[{"groupVersion":"chaos-mesh.org/v1alpha1","version":"v1alpha1"}],"preferredVersion":{"groupVersion":"chaos-mesh.org/v1alpha1","version":"v1alpha1"}}]}`,
+		{"name":"apps","versions":[{"groupVersion":"apps/v1","version":"v1"}],"preferredVersion":{"groupVersion":"apps/v1","version":"v1"}}]}`,
 	"/api/v1": `{"kind":"APIResourceList","groupVersion":"v1","resources":[
 		{"name":"configmaps","singularName":"configmap","namespaced":true,"kind":"ConfigMap","verbs":["get","patch","update","create","delete"]},
 		{"name":"secrets","singularName":"secret","namespaced":true,"kind":"Secret","verbs":["get","patch","update","create","delete"]},
 		{"name":"services","singularName":"service","namespaced":true,"kind":"Service","verbs":["get","patch","update","create","delete"]}]}`,
 	"/apis/apps/v1": `{"kind":"APIResourceList","groupVersion":"apps/v1","resources":[
 		{"name":"deployments","singularName":"deployment","namespaced":true,"kind":"Deployment","verbs":["get","patch","update","create","delete"]}]}`,
-	"/apis/chaos-mesh.org/v1alpha1": `{"kind":"APIResourceList","groupVersion":"chaos-mesh.org/v1alpha1","resources":[
-		{"name":"networkchaos","singularName":"networkchaos","namespaced":true,"kind":"NetworkChaos","verbs":["get","patch","update","create","delete"]}]}`,
 }
 
 func (s *apiServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -110,13 +107,12 @@ func TestWritesLookLikeKubectl(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	chaos, err := ParseManifests([]byte("apiVersion: chaos-mesh.org/v1alpha1\nkind: NetworkChaos\nmetadata:\n  name: p\n  namespace: chaos-mesh\n"))
+	applied, err := ParseManifests([]byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: new\n  namespace: inference\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	svc := Ref{Kind: "Service", Name: "dep"}
-	nc := RefOf(chaos[0])
-	snaps, err := c.Snapshot(ctx, []Ref{svc, nc, {Kind: "ConfigMap", Name: "cfg"}})
+	snaps, err := c.Snapshot(ctx, []Ref{svc, RefOf(applied[0]), {Kind: "ConfigMap", Name: "cfg"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +121,7 @@ func TestWritesLookLikeKubectl(t *testing.T) {
 		name string
 		run  func() error
 	}{
-		{"apply", func() error { return c.Apply(ctx, chaos[0]) }},
+		{"apply", func() error { return c.Apply(ctx, applied[0]) }},
 		{"patch", func() error {
 			return c.Patch(ctx, Ref{Kind: "ConfigMap", Name: "cfg"}, "merge", []byte(`{"data":{"k":"bad"}}`))
 		}},
@@ -147,8 +143,8 @@ func TestWritesLookLikeKubectl(t *testing.T) {
 	if _, ok := srv.objects["/api/v1/namespaces/inference/services/dep"]; !ok {
 		t.Error("restore did not recreate the deleted Service")
 	}
-	if _, ok := srv.objects["/apis/chaos-mesh.org/v1alpha1/namespaces/chaos-mesh/networkchaos/p"]; ok {
-		t.Error("restore did not delete the experiment it applied in chaos-mesh")
+	if _, ok := srv.objects["/api/v1/namespaces/inference/configmaps/new"]; ok {
+		t.Error("restore did not delete the object it applied")
 	}
 	writes := 0
 	for _, r := range srv.requests {
@@ -173,7 +169,7 @@ func TestWritesLookLikeKubectl(t *testing.T) {
 // which is the target's namespace, where contestants look.
 func TestApplyRefusesObjectsWithNoNamespace(t *testing.T) {
 	o := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "chaos-mesh.org/v1alpha1", "kind": "NetworkChaos", "metadata": map[string]any{"name": "x"},
+		"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "x"},
 	}}
 	err := (&Client{Namespace: "inference"}).Apply(context.Background(), o)
 	if err == nil || !strings.Contains(err.Error(), "no namespace") {

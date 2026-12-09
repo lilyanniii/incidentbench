@@ -35,7 +35,7 @@ class ToolsTest(unittest.TestCase):
             return NS(returncode=0, stdout='{"items": []}', stderr="")
 
         t = Tools(REQ, run=run)
-        for value in ("--all-namespaces", "--namespace=chaos-mesh", "--context=other", "-A", "x --all-namespaces"):
+        for value in ("--all-namespaces", "--namespace=kube-system", "--context=other", "-A", "x --all-namespaces"):
             with self.assertRaises(ValueError):
                 t.call("get_resources", {"kind": "pods", "name": value})
             with self.assertRaises(ValueError):

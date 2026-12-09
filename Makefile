@@ -1,6 +1,5 @@
 CLUSTER       ?= incidentbench
 KPS_VERSION   ?= 93.3.0
-CHAOS_VERSION ?= 2.8.8
 # Benchmark knobs:  make bench CONTESTANTS=rules-baseline SCENARIOS=all RUNS=3
 CONTESTANTS   ?= all
 SCENARIOS     ?= all
@@ -15,7 +14,7 @@ BENCH   := bin/incidentbench --context kind-$(CLUSTER)
 REF_AGENT := contestants/reference-agent
 
 .DEFAULT_GOAL := help
-.PHONY: help check-tools up down cluster-up cluster-down observability chaos-install network-agent build \
+.PHONY: help check-tools up down cluster-up cluster-down observability network-agent build \
         target-deploy target-status bench-build scenarios validate health bench inject investigate \
         contestants-setup test hooks lint-git verify check-promql
 
@@ -29,7 +28,7 @@ check-tools: ## Verify required CLIs are installed
 
 # ---------- environment ----------
 
-up: check-tools cluster-up observability chaos-install bench-build build target-deploy ## Create everything: cluster, Prometheus, Chaos Mesh, target workload
+up: check-tools cluster-up observability network-agent bench-build build target-deploy ## Create everything: cluster, Prometheus, network agent, target workload
 	@echo ""
 	@echo "Grafana:    http://localhost:3000  (admin / admin) -> dashboard 'Target overview'"
 	@echo "Prometheus: http://localhost:9090"
@@ -51,13 +50,6 @@ observability: ## Install kube-prometheus-stack (lean values)
 	$(HELM) upgrade --install kps prometheus-community/kube-prometheus-stack \
 		--version $(KPS_VERSION) --namespace monitoring --create-namespace \
 		-f cluster/kps-values.yaml --wait --timeout 10m
-
-chaos-install: ## Install Chaos Mesh (network fault scenarios)
-	helm repo add chaos-mesh https://charts.chaos-mesh.org >/dev/null 2>&1 || true
-	helm repo update chaos-mesh >/dev/null
-	$(HELM) upgrade --install chaos-mesh chaos-mesh/chaos-mesh \
-		--version $(CHAOS_VERSION) --namespace chaos-mesh --create-namespace \
-		-f cluster/chaos-mesh-values.yaml --wait --timeout 10m
 
 network-agent: ## Build the network-fault node agent, load it into kind and deploy it
 	docker build -q -t netfault:dev cluster/netfault >/dev/null

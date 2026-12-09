@@ -130,7 +130,8 @@ why an answer passed or failed.
   enforces this with a kubectl verb allowlist. Yours should too, or run it with
   a read-only kubeconfig.
 - **No scenario knowledge.** Don't look at `scenarios/`, the runner's output
-  directory, or Chaos Mesh objects to identify the scenario. The answers are in
+  directory, or the network agent (`incidentbench-system` on the reference
+  target) to identify the scenario. The answers are in
   the repo, so this benchmark relies on honesty, like most do. If you report
   results, say how your agent is isolated.
   [contestants/claude-code](../contestants/claude-code/main.py) shows one

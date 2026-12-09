@@ -93,13 +93,15 @@ type LogCheck struct {
 	Previous bool   `json:"previous,omitempty"` // read the last crashed container instead
 }
 
-// Step is one action. Exactly one field is set.
+// Step is one action. Exactly one field is set. Network is the only step that
+// changes no Kubernetes object; every other step writes the objects it names.
 type Step struct {
-	Apply   string     `json:"apply,omitempty"` // manifest file in the scenario folder
-	Patch   *PatchStep `json:"patch,omitempty"`
-	Delete  *ObjRef    `json:"delete,omitempty"`
-	Copy    *CopyStep  `json:"copy,omitempty"`
-	Restart *ObjRef    `json:"restart,omitempty"` // rollout restart of a Deployment
+	Apply   string       `json:"apply,omitempty"` // manifest file in the scenario folder
+	Patch   *PatchStep   `json:"patch,omitempty"`
+	Delete  *ObjRef      `json:"delete,omitempty"`
+	Copy    *CopyStep    `json:"copy,omitempty"`
+	Restart *ObjRef      `json:"restart,omitempty"` // rollout restart of a Deployment
+	Network *NetworkStep `json:"network,omitempty"`
 }
 
 type ObjRef struct {
@@ -125,6 +127,37 @@ type CopyStep struct {
 	Fields []string `json:"fields"`
 }
 
+// NetworkStep faults the network of every pod of Role, through the target's
+// network agent. Exactly one of Loss or Block is set.
+type NetworkStep struct {
+	Role  string `json:"role"`
+	Loss  *Loss  `json:"loss,omitempty"`
+	Block *Block `json:"block,omitempty"`
+}
+
+// Loss drops Percent of the packets the pods send, at random. Correlation
+// (0-100) makes each drop more likely right after another, so losses come in
+// bursts as on a congested link.
+type Loss struct {
+	Percent     int `json:"percent"`
+	Correlation int `json:"correlation,omitempty"`
+}
+
+// Block drops all traffic between the pods and the pods of the Peer role, in
+// both directions: a partition.
+type Block struct {
+	Peer string    `json:"peer"`
+	Mode BlockMode `json:"mode,omitempty"`
+}
+
+// BlockMode picks which of the peer's pods are cut off.
+type BlockMode string
+
+const (
+	BlockAll BlockMode = "all" // every peer pod (the default)
+	BlockOne BlockMode = "one" // one peer pod, picked at random
+)
+
 func (s Step) Kind() string {
 	switch {
 	case s.Apply != "":
@@ -137,13 +170,15 @@ func (s Step) Kind() string {
 		return "copy"
 	case s.Restart != nil:
 		return "restart"
+	case s.Network != nil:
+		return "network"
 	}
 	return ""
 }
 
 func (s Step) count() int {
 	n := 0
-	for _, set := range []bool{s.Apply != "", s.Patch != nil, s.Delete != nil, s.Copy != nil, s.Restart != nil} {
+	for _, set := range []bool{s.Apply != "", s.Patch != nil, s.Delete != nil, s.Copy != nil, s.Restart != nil, s.Network != nil} {
 		if set {
 			n++
 		}
@@ -155,17 +190,6 @@ type templateData struct {
 	Namespace string
 	Roles     map[string]config.Workload
 	Signals   map[string]string
-	Target    *config.Target
-}
-
-// ChaosNamespace is a method, not a field, so a scenario that uses it on a
-// target without chaos_namespace fails to load instead of rendering "" and
-// putting its experiment in the target's namespace.
-func (d templateData) ChaosNamespace() (string, error) {
-	if d.Target.ChaosNamespace == "" {
-		return "", fmt.Errorf("target %q sets no chaos_namespace", d.Target.Name)
-	}
-	return d.Target.ChaosNamespace, nil
 }
 
 // LoadAll loads every folder in dir that contains a scenario.yaml.
@@ -194,7 +218,7 @@ func LoadAll(dir string, t *config.Target, cats []protocol.Category) ([]*Scenari
 }
 
 func Load(dir string, t *config.Target, cats []protocol.Category) (*Scenario, error) {
-	data := templateData{Namespace: t.Namespace, Roles: t.Roles(), Signals: t.Signals, Target: t}
+	data := templateData{Namespace: t.Namespace, Roles: t.Roles(), Signals: t.Signals}
 	raw, err := render(filepath.Join(dir, "scenario.yaml"), data)
 	if err != nil {
 		return nil, err
@@ -245,9 +269,20 @@ func (s *Scenario) validate(cats []protocol.Category) error {
 			return fmt.Errorf("check %q: %w", c.Name, err)
 		}
 	}
+	for i, st := range s.Cleanup {
+		// Cleanup runs after revert, so a fault there would outlive the run.
+		if st.Network != nil {
+			return fmt.Errorf("cleanup step %d: network steps belong in inject", i+1)
+		}
+	}
 	for i, st := range append(append([]Step{}, s.Inject...), s.Cleanup...) {
 		if st.count() != 1 {
-			return fmt.Errorf("step %d: set exactly one of apply, patch, delete, copy, restart", i+1)
+			return fmt.Errorf("step %d: set exactly one of apply, patch, delete, copy, restart, network", i+1)
+		}
+		if st.Network != nil {
+			if err := st.Network.validate(s.target); err != nil {
+				return fmt.Errorf("step %d: network: %w", i+1, err)
+			}
 		}
 		if st.Apply != "" {
 			if err := s.checkManifest(st.Apply); err != nil {
@@ -263,6 +298,43 @@ func (s *Scenario) validate(cats []protocol.Category) error {
 					return fmt.Errorf("step %d: %w", i+1, err)
 				}
 			}
+		}
+	}
+	return nil
+}
+
+func (n *NetworkStep) validate(t *config.Target) error {
+	roles := t.Roles()
+	switch {
+	case t.NetworkAgent == nil:
+		return fmt.Errorf("target %q sets no network_agent", t.Name)
+	case (n.Loss == nil) == (n.Block == nil):
+		return fmt.Errorf("set exactly one of loss or block")
+	}
+	if _, ok := roles[n.Role]; !ok {
+		return fmt.Errorf("role %q is not a role of target %q", n.Role, t.Name)
+	}
+	if l := n.Loss; l != nil {
+		if l.Percent < 1 || l.Percent > 100 {
+			return fmt.Errorf("loss.percent is %d; want 1-100", l.Percent)
+		}
+		if l.Correlation < 0 || l.Correlation > 100 {
+			return fmt.Errorf("loss.correlation is %d; want 0-100", l.Correlation)
+		}
+	}
+	if b := n.Block; b != nil {
+		if _, ok := roles[b.Peer]; !ok {
+			return fmt.Errorf("block.peer %q is not a role of target %q", b.Peer, t.Name)
+		}
+		if b.Peer == n.Role {
+			return fmt.Errorf("block.peer must differ from role")
+		}
+		switch b.Mode {
+		case "": // defaulted here, so the runner never sees an empty mode
+			b.Mode = BlockAll
+		case BlockAll, BlockOne:
+		default:
+			return fmt.Errorf("block.mode is %q; want %s or %s", b.Mode, BlockAll, BlockOne)
 		}
 	}
 	return nil
@@ -287,9 +359,9 @@ func (c Check) validate(t *config.Target) error {
 }
 
 // checkManifest renders an apply file and checks that every object names the
-// target's namespace or its chaos namespace. Revert can only undo writes the
-// scenario was allowed to make. An object with no namespace would land in the
-// target's namespace, where contestants look, so it must say so explicitly.
+// target's namespace. Revert can only undo writes the scenario was allowed to
+// make, and an applied object is there for contestants to find, so its
+// manifest says where explicitly.
 func (s *Scenario) checkManifest(name string) error {
 	b, err := s.RenderFile(name)
 	if err != nil {
@@ -300,12 +372,8 @@ func (s *Scenario) checkManifest(name string) error {
 		return fmt.Errorf("%s: %w", name, err)
 	}
 	for _, o := range objs {
-		switch ns := o.GetNamespace(); ns {
-		case s.target.Namespace, s.target.ChaosNamespace:
-		case "":
-			return fmt.Errorf("%s: %s names no namespace; set namespace to \"{{ .ChaosNamespace }}\" for fault-injection objects, or \"{{ .Namespace }}\"", name, kube.RefOf(o))
-		default:
-			return fmt.Errorf("%s: %s is in namespace %q; use the target's namespace or {{ .ChaosNamespace }}", name, kube.RefOf(o), ns)
+		if ns := o.GetNamespace(); ns != s.target.Namespace {
+			return fmt.Errorf("%s: %s is in namespace %q; set namespace: \"{{ .Namespace }}\"", name, kube.RefOf(o), ns)
 		}
 	}
 	return nil

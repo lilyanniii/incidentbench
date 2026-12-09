@@ -22,8 +22,6 @@ incident:
     reproduced: the database failover and split-brain; the partition lasts
     until reverted.
 
-requires: [chaos-mesh]
-
 trigger:
   alertname: HighErrorRate
   severity: critical
@@ -35,7 +33,7 @@ timing:
   investigate_timeout: 10m
 
 inject:
-  - apply: partition.yaml
+  - network: { role: dependency, block: { peer: service, mode: one } }  # one service pod, picked at random
 
 answer:
   category: network_partition

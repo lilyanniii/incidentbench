@@ -17,6 +17,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -143,13 +144,13 @@ func (r *Runner) runOne(ctx context.Context, s *scenario.Scenario, run int, dir 
 			harnessFail("target not healthy before injection: "+err.Error()))
 	}
 
-	snaps, injectedAt, err := r.Inject(ctx, s)
+	undo, injectedAt, err := r.Inject(ctx, s)
 	// From here on, always revert, even if interrupted: use a fresh context.
 	// A failed revert may leave the fault in place, so it aborts the run.
 	defer func() {
 		rctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
-		if rerr := r.Revert(rctx, s, snaps); rerr != nil {
+		if rerr := r.Revert(rctx, s, undo); rerr != nil {
 			err = errors.Join(err, fmt.Errorf("revert: %w", rerr))
 		}
 	}()
@@ -282,65 +283,85 @@ func (r *Runner) BuildRequest(t scenario.Trigger, start, end, deadline time.Time
 
 // ---------- inject / revert ----------
 
-// refs lists every object the scenario's inject steps touch, so they can be
-// snapshotted first. TestEveryStepKindIsSnapshotted keeps it in step with
-// scenario.Step.
-func (r *Runner) refs(s *scenario.Scenario) ([]kube.Ref, error) {
-	var out []kube.Ref
+// Undo is what Revert needs to put back everything a scenario's inject steps
+// changed. Object steps are undone by restoring snapshots taken before
+// injection. Network steps change no object, so they are undone by clearing
+// network faults from every current pod of the roles they faulted; a pod
+// replaced in the meantime has a fresh network namespace and nothing to clear.
+type Undo struct {
+	Snapshots    []kube.Snapshot
+	NetworkRoles []string
+}
+
+// plan lists what Inject must record so Revert can undo every inject step:
+// the objects to snapshot and the roles whose network to clear.
+// TestEveryStepKindHasAnUndo keeps it in step with scenario.Step.
+func plan(s *scenario.Scenario) (refs []kube.Ref, roles []string, err error) {
 	for _, st := range s.Inject {
 		switch {
 		case st.Apply != "":
 			b, err := s.RenderFile(st.Apply)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			objs, err := kube.ParseManifests(b)
 			if err != nil {
-				return nil, fmt.Errorf("%s: %w", st.Apply, err)
+				return nil, nil, fmt.Errorf("%s: %w", st.Apply, err)
 			}
 			for _, o := range objs {
-				out = append(out, kube.RefOf(o))
+				refs = append(refs, kube.RefOf(o))
 			}
 		case st.Patch != nil:
-			out = append(out, toRef(st.Patch.ObjRef))
+			refs = append(refs, toRef(st.Patch.ObjRef))
 		case st.Delete != nil:
-			out = append(out, toRef(*st.Delete))
+			refs = append(refs, toRef(*st.Delete))
 		case st.Copy != nil:
-			out = append(out, toRef(st.Copy.To))
+			refs = append(refs, toRef(st.Copy.To))
 		case st.Restart != nil:
-			out = append(out, toRef(*st.Restart))
+			refs = append(refs, toRef(*st.Restart))
+		case st.Network != nil:
+			if !slices.Contains(roles, st.Network.Role) {
+				roles = append(roles, st.Network.Role)
+			}
 		default:
-			// A step the snapshot misses is a step Revert cannot undo.
-			return nil, fmt.Errorf("refs: step kind %q is not handled", st.Kind())
+			// A step with no undo leaves its fault for every later scenario.
+			return nil, nil, fmt.Errorf("plan: step kind %q has no undo", st.Kind())
 		}
 	}
-	return out, nil
+	return refs, roles, nil
 }
 
 func toRef(o scenario.ObjRef) kube.Ref {
 	return kube.Ref{APIVersion: o.APIVersion, Kind: o.Kind, Name: o.Name}
 }
 
-// Inject snapshots the touched objects and runs the inject steps. On a failed
-// step it returns the snapshots taken so far so the caller can still revert.
-func (r *Runner) Inject(ctx context.Context, s *scenario.Scenario) ([]kube.Snapshot, time.Time, error) {
-	refs, err := r.refs(s)
+// Inject records how to undo the scenario, then runs its inject steps. On a
+// failed step it still returns the full undo, so the caller can revert.
+func (r *Runner) Inject(ctx context.Context, s *scenario.Scenario) (Undo, time.Time, error) {
+	refs, roles, err := plan(s)
 	if err != nil {
-		return nil, time.Time{}, err
+		return Undo{}, time.Time{}, err
 	}
 	snaps, err := r.Kube.Snapshot(ctx, refs)
 	if err != nil {
-		return nil, time.Time{}, err
+		return Undo{}, time.Time{}, err
 	}
+	undo := Undo{Snapshots: snaps, NetworkRoles: roles}
 	at := time.Now().UTC()
-	return snaps, at, r.runSteps(ctx, s, s.Inject)
+	return undo, at, r.runSteps(ctx, s, s.Inject)
 }
 
-// Revert restores snapshots, runs cleanup steps, and kicks pods stuck in
-// CrashLoopBackOff so they don't sit out the kubelet's exponential backoff.
-func (r *Runner) Revert(ctx context.Context, s *scenario.Scenario, snaps []kube.Snapshot) error {
+// Revert clears network faults, restores snapshots, runs cleanup steps, and
+// kicks pods stuck in CrashLoopBackOff so they don't sit out the kubelet's
+// exponential backoff. It keeps going after a failure and returns every error.
+func (r *Runner) Revert(ctx context.Context, s *scenario.Scenario, undo Undo) error {
 	var errs []error
-	if err := r.Kube.Restore(ctx, snaps); err != nil {
+	for _, role := range undo.NetworkRoles {
+		if err := r.clearNetwork(ctx, role); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if err := r.Kube.Restore(ctx, undo.Snapshots); err != nil {
 		errs = append(errs, err)
 	}
 	if err := r.runSteps(ctx, s, s.Cleanup); err != nil {
@@ -375,6 +396,8 @@ func (r *Runner) runSteps(ctx context.Context, s *scenario.Scenario, steps []sce
 			err = r.Kube.Copy(ctx, toRef(st.Copy.From), toRef(st.Copy.To), st.Copy.Fields)
 		case st.Restart != nil:
 			err = r.Kube.Restart(ctx, toRef(*st.Restart))
+		case st.Network != nil:
+			err = r.network(ctx, st.Network)
 		default:
 			err = fmt.Errorf("step kind %q is not handled", st.Kind())
 		}

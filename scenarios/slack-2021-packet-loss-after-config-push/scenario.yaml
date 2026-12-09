@@ -19,7 +19,7 @@ incident:
     coincide with real incidents. The change is safe; the network is the
     cause. Not reproduced: the traffic surge and autoscaling dynamics.
 
-requires: [chaos-mesh, hot-reload-config]
+requires: [hot-reload-config]
 
 trigger:
   alertname: HighLatency
@@ -36,7 +36,7 @@ inject:
       kind: ConfigMap
       name: "{{ .Roles.service.ConfigMap }}"
       file: rules-patch.yaml
-  - apply: loss.yaml
+  - network: { role: dependency, loss: { percent: 35, correlation: 25 } }
 
 answer:
   category: network_degradation
