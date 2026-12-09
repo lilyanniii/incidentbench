@@ -333,7 +333,7 @@ func cmdReport(args []string, cfgPath string) error {
 	if err == nil {
 		scens, err = e.scenarios("all")
 	}
-	if err != nil {
+	if err != nil { // the report still renders, only without incident links
 		fmt.Fprintf(os.Stderr, "warning: report without scenario details: %v\n", err)
 	}
 	if err := writeReport(dir, meta, scens); err != nil {
@@ -343,7 +343,7 @@ func cmdReport(args []string, cfgPath string) error {
 	return nil
 }
 
-func cmdInject(ctx context.Context, e *env, args []string) error {
+func cmdInject(ctx context.Context, e *env, args []string) (err error) {
 	fs := flag.NewFlagSet("inject", flag.ExitOnError)
 	hold := fs.Duration("hold", 0, "revert after this long (default: wait for Ctrl-C)")
 	_ = fs.Parse(args) // ExitOnError: Parse exits instead of returning an error
@@ -364,10 +364,10 @@ func cmdInject(ctx context.Context, e *env, args []string) error {
 		rctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
 		if rerr := r.Revert(rctx, s, snaps); rerr != nil {
-			fmt.Fprintln(os.Stderr, "revert:", rerr)
-		} else {
-			fmt.Printf("%s reverted at %s\n", s.ID, time.Now().Format("15:04:05"))
+			err = errors.Join(err, fmt.Errorf("revert: %w", rerr))
+			return
 		}
+		fmt.Printf("%s reverted at %s\n", s.ID, time.Now().Format("15:04:05"))
 	}()
 	if err != nil {
 		return err
@@ -450,13 +450,13 @@ func cmdVerify(ctx context.Context, e *env, args []string) error {
 		for _, s := range scens {
 			fmt.Printf("%s  %s (run %d/%d)\n", time.Now().Format("15:04:05"), s.ID, run, *runs)
 			results, err := r.Verify(ctx, s, *stable, *recovery)
-			if err != nil {
-				return fmt.Errorf("%s run %d: %w", s.ID, run, err)
-			}
 			ok := true
 			for _, c := range results {
 				fmt.Printf("  %-4s  %-45s %s\n", c.Status, c.Name, c.Detail)
 				ok = ok && c.Status != runner.Fail
+			}
+			if err != nil {
+				return fmt.Errorf("%s run %d: %w", s.ID, run, err)
 			}
 			if ok {
 				passed[s.ID]++

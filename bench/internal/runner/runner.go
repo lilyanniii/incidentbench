@@ -88,10 +88,17 @@ func (r *Runner) Run(ctx context.Context, scenarios []*scenario.Scenario, dir st
 				break
 			}
 			r.logf("[%d/%d] %s (run %d): %s", n, total, s.ID, run, s.Incident.Name)
-			if err := r.runOne(ctx, s, run, filepath.Join(dir, "runs", fmt.Sprintf("%s-r%d", s.ID, run)), w); err != nil {
+			err := r.runOne(ctx, s, run, filepath.Join(dir, "runs", fmt.Sprintf("%s-r%d", s.ID, run)), w)
+			switch {
+			case err != nil:
 				// Only harness failures that leave the cluster in doubt get here.
 				meta.Aborted = err.Error()
-				r.logf("ABORT: %v", err)
+			case ctx.Err() != nil:
+				// Whatever phase the interrupt hit, the run is partial.
+				meta.Aborted = errInterrupted.Error()
+			}
+			if meta.Aborted != "" {
+				r.logf("ABORT: %s", meta.Aborted)
 				break
 			}
 		}
@@ -157,7 +164,7 @@ func (r *Runner) runOne(ctx context.Context, s *scenario.Scenario, run int, dir 
 	observe := r.observeFor(s)
 	r.logf("  letting the fault develop for %s", observe)
 	if err := sleep(ctx, observe); err != nil {
-		return errors.Join(errInterrupted, harnessFail("interrupted"))
+		return harnessFail("interrupted")
 	}
 
 	timeout := s.Timing.InvestigateTimeout.Or(10 * time.Minute)
@@ -202,9 +209,6 @@ func (r *Runner) runOne(ctx context.Context, s *scenario.Scenario, run int, dir 
 		if err := w.Write(rec); err != nil {
 			return err
 		}
-	}
-	if ctx.Err() != nil {
-		return errInterrupted
 	}
 	return nil
 }

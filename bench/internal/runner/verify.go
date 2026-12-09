@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -31,8 +32,9 @@ const benchManager = "incidentbench"
 
 // Verify runs a scenario with no contestants and checks what it leaves behind:
 // the scenario's own checks, leak checks every scenario must pass, and that
-// the target recovers after the revert. The scenario is always reverted.
-func (r *Runner) Verify(ctx context.Context, s *scenario.Scenario, stable, recovery time.Duration) ([]CheckResult, error) {
+// the target recovers after the revert. The scenario is always reverted, and a
+// failed revert is an error: the fault may still be in place.
+func (r *Runner) Verify(ctx context.Context, s *scenario.Scenario, stable, recovery time.Duration) (out []CheckResult, err error) {
 	r.logf("  waiting for a healthy baseline (%s stable)", stable)
 	if err := r.WaitHealthy(ctx, r.Target.Health.Timeout.Or(10*time.Minute)+stable, stable); err != nil {
 		return nil, fmt.Errorf("target never became healthy: %w", err)
@@ -50,8 +52,8 @@ func (r *Runner) Verify(ctx context.Context, s *scenario.Scenario, stable, recov
 		return r.Revert(rctx, s, snaps)
 	}
 	defer func() {
-		if err := revert(); err != nil {
-			r.logf("  WARNING revert: %v", err)
+		if rerr := revert(); rerr != nil {
+			err = errors.Join(err, fmt.Errorf("revert: %w", rerr))
 		}
 	}()
 	if err != nil {
@@ -63,14 +65,13 @@ func (r *Runner) Verify(ctx context.Context, s *scenario.Scenario, stable, recov
 		return nil, err
 	}
 
-	var out []CheckResult
 	for _, c := range s.Checks {
 		out = append(out, r.runCheck(ctx, c, injectedAt))
 	}
 	out = append(out, r.leakChecks(ctx, s)...)
 
 	if err := revert(); err != nil {
-		return append(out, CheckResult{"reverts cleanly", Fail, err.Error()}), nil
+		return out, fmt.Errorf("revert: %w", err)
 	}
 	start := time.Now()
 	if err := r.WaitHealthy(ctx, recovery, r.Target.Health.StableFor.Or(30*time.Second)); err != nil {

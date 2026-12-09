@@ -84,6 +84,60 @@ func TestNoUnexplainedDiscards(t *testing.T) {
 	}
 }
 
+// An error branch that only prints lets the program carry on as if the call
+// had worked. The runner once logged a failed revert this way and scored the
+// next scenario on a cluster that still held the fault. Return the error,
+// record it, or add a same-line comment on the if saying why carrying on is safe.
+func TestNoErrorBranchThatOnlyPrints(t *testing.T) {
+	printers := map[string]bool{"logf": true, "Printf": true, "Println": true, "Print": true, "Fprintf": true, "Fprintln": true, "Fprint": true}
+	for _, f := range sources(t) {
+		commented := map[int]bool{}
+		for _, cg := range f.ast.Comments {
+			commented[f.fset.Position(cg.Pos()).Line] = true
+		}
+		ast.Inspect(f.ast, func(n ast.Node) bool {
+			is, ok := n.(*ast.IfStmt)
+			if !ok || !isErrCheck(is.Cond) || len(is.Body.List) == 0 || commented[f.fset.Position(is.Pos()).Line] {
+				return true
+			}
+			for _, st := range is.Body.List {
+				es, ok := st.(*ast.ExprStmt)
+				if !ok {
+					return true
+				}
+				call, ok := es.X.(*ast.CallExpr)
+				if !ok || !printers[calleeName(call)] {
+					return true
+				}
+			}
+			t.Errorf("%s: this error branch only prints, so the caller carries on as if the call worked. "+
+				"Return or record the error, or add a same-line comment on the if saying why carrying on is safe.", f.pos(is))
+			return true
+		})
+	}
+}
+
+// isErrCheck matches `x != nil` where x is an identifier ending in err or Err.
+func isErrCheck(e ast.Expr) bool {
+	b, ok := e.(*ast.BinaryExpr)
+	if !ok || b.Op != token.NEQ {
+		return false
+	}
+	id, ok := b.X.(*ast.Ident)
+	nilID, isNil := b.Y.(*ast.Ident)
+	return ok && isNil && nilID.Name == "nil" && (strings.HasSuffix(id.Name, "err") || strings.HasSuffix(id.Name, "Err"))
+}
+
+func calleeName(c *ast.CallExpr) string {
+	switch fn := c.Fun.(type) {
+	case *ast.Ident:
+		return fn.Name
+	case *ast.SelectorExpr:
+		return fn.Sel.Name
+	}
+	return ""
+}
+
 // Comparing against a string literal that equals a declared constant forks
 // the vocabulary: renaming the constant leaves the literal behind, and the
 // comparison quietly stops matching. report.go once compared Status with "ok"

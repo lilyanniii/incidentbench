@@ -217,3 +217,13 @@ func TestInterruptWhileObservingMarksTheRunAborted(t *testing.T) {
 		t.Errorf("meta.Aborted = %q, want %q", meta.Aborted, "interrupted")
 	}
 }
+
+// verify stops on a failed revert instead of verifying the next scenario on a
+// cluster that may still hold the fault.
+func TestVerifyFailsWhenRevertFails(t *testing.T) {
+	r := newTestRunner(t, &fakeAPI{cm: goodCM, failRestore: true}, "true")
+	_, err := r.Verify(context.Background(), configPush("only"), time.Millisecond, time.Second)
+	if err == nil || !strings.Contains(err.Error(), "revert") {
+		t.Fatalf("Verify = %v, want the revert failure", err)
+	}
+}
