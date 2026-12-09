@@ -1,0 +1,18 @@
+name: test
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # make test lints every commit on the branch
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: bench/go.mod
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: make contestants-setup
+      - run: make test
+      - run: make validate
