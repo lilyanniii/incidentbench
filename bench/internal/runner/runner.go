@@ -84,7 +84,7 @@ func (r *Runner) Run(ctx context.Context, scenarios []*scenario.Scenario, dir st
 		for _, s := range scenarios {
 			n++
 			if ctx.Err() != nil {
-				meta.Aborted = "interrupted"
+				meta.Aborted = errInterrupted.Error()
 				break
 			}
 			r.logf("[%d/%d] %s (run %d): %s", n, total, s.ID, run, s.Incident.Name)
@@ -103,7 +103,10 @@ func (r *Runner) Run(ctx context.Context, scenarios []*scenario.Scenario, dir st
 	return meta, record.WriteJSON(filepath.Join(dir, "meta.json"), meta)
 }
 
-func (r *Runner) runOne(ctx context.Context, s *scenario.Scenario, run int, dir string, w *record.Writer) error {
+// errInterrupted aborts a run the operator stopped.
+var errInterrupted = errors.New("interrupted")
+
+func (r *Runner) runOne(ctx context.Context, s *scenario.Scenario, run int, dir string, w *record.Writer) (err error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -135,11 +138,12 @@ func (r *Runner) runOne(ctx context.Context, s *scenario.Scenario, run int, dir 
 
 	snaps, injectedAt, err := r.Inject(ctx, s)
 	// From here on, always revert, even if interrupted: use a fresh context.
+	// A failed revert may leave the fault in place, so it aborts the run.
 	defer func() {
 		rctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
-		if err := r.Revert(rctx, s, snaps); err != nil {
-			r.logf("  WARNING revert: %v", err)
+		if rerr := r.Revert(rctx, s, snaps); rerr != nil {
+			err = errors.Join(err, fmt.Errorf("revert: %w", rerr))
 		}
 	}()
 	if err != nil {
@@ -153,7 +157,7 @@ func (r *Runner) runOne(ctx context.Context, s *scenario.Scenario, run int, dir 
 	observe := r.observeFor(s)
 	r.logf("  letting the fault develop for %s", observe)
 	if err := sleep(ctx, observe); err != nil {
-		return harnessFail("interrupted")
+		return errors.Join(errInterrupted, harnessFail("interrupted"))
 	}
 
 	timeout := s.Timing.InvestigateTimeout.Or(10 * time.Minute)
@@ -199,6 +203,9 @@ func (r *Runner) runOne(ctx context.Context, s *scenario.Scenario, run int, dir 
 			return err
 		}
 	}
+	if ctx.Err() != nil {
+		return errInterrupted
+	}
 	return nil
 }
 
@@ -225,7 +232,12 @@ func (r *Runner) investigateAll(ctx context.Context, req protocol.Request, timeo
 			}
 			cctx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
-			results[i] = c.Investigate(cctx, req, log)
+			res := c.Investigate(cctx, req, log)
+			if ctx.Err() != nil {
+				// The operator stopped the run before this contestant answered.
+				res = contestant.Result{Status: record.StatusHarnessError, Error: "interrupted", Duration: res.Duration}
+			}
+			results[i] = res
 		}(i, c)
 	}
 	wg.Wait()
