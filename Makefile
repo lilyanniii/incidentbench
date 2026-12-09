@@ -15,7 +15,7 @@ BENCH   := bin/incidentbench --context kind-$(CLUSTER)
 REF_AGENT := contestants/reference-agent
 
 .DEFAULT_GOAL := help
-.PHONY: help check-tools up down cluster-up cluster-down observability chaos-install build \
+.PHONY: help check-tools up down cluster-up cluster-down observability chaos-install network-agent build \
         target-deploy target-status bench-build scenarios validate health bench inject investigate \
         contestants-setup test hooks lint-git verify check-promql
 
@@ -58,6 +58,13 @@ chaos-install: ## Install Chaos Mesh (network fault scenarios)
 	$(HELM) upgrade --install chaos-mesh chaos-mesh/chaos-mesh \
 		--version $(CHAOS_VERSION) --namespace chaos-mesh --create-namespace \
 		-f cluster/chaos-mesh-values.yaml --wait --timeout 10m
+
+network-agent: ## Build the network-fault node agent, load it into kind and deploy it
+	docker build -q -t netfault:dev cluster/netfault >/dev/null
+	kind load docker-image netfault:dev --name $(CLUSTER)
+	$(KUBECTL) apply -f cluster/netfault/daemonset.yaml
+	$(KUBECTL) -n incidentbench-system rollout restart daemonset netfault
+	$(KUBECTL) -n incidentbench-system rollout status daemonset netfault --timeout 120s
 
 # Images are tagged :dev and loaded straight into the kind node (no registry).
 build: ## Build the target's images and load them into kind

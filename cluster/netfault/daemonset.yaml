@@ -1,0 +1,35 @@
+# The node agent for network-fault scenarios, one pod per node. It lives in
+# its own namespace so nothing about it shows up where contestants look, and
+# writes nothing to the Kubernetes API: the runner execs `netfault` in the
+# agent pod on the same node as each target pod. target/target.yaml names this
+# namespace and these labels under network_agent.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: incidentbench-system
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: netfault
+  namespace: incidentbench-system
+  labels: { app: netfault }
+spec:
+  selector:
+    matchLabels: { app: netfault }
+  template:
+    metadata:
+      labels: { app: netfault }
+    spec:
+      hostPID: true                 # to find a target container's process in /proc
+      tolerations: [{ operator: Exists }]
+      terminationGracePeriodSeconds: 5
+      containers:
+        - name: netfault
+          image: netfault:dev
+          imagePullPolicy: Never    # loaded into kind by `make network-agent`
+          securityContext:
+            privileged: true        # nsenter into another network namespace, tc, iptables
+          resources:
+            requests: { cpu: 5m, memory: 8Mi }
+            limits: { memory: 64Mi }

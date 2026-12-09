@@ -1,0 +1,92 @@
+#!/bin/sh
+# netfault adds or clears a network fault inside one pod's network namespace.
+# The pod's sandbox (pause) process holds that namespace for the pod's whole
+# life, so a fault covers every container and survives container restarts.
+# Each command converges: run twice, it leaves the same state, and clear
+# succeeds on a pod that has no fault.
+#
+#   netfault loss  <pod-uid> <percent> <correlation>   drop egress packets at random
+#   netfault block <pod-uid> <ip>...                   drop all traffic to and from each ip
+#   netfault clear <pod-uid>                           remove both faults
+#   netfault show  <pod-uid>                           print the qdisc and iptables rules
+set -eu
+
+chain=NETFAULT
+
+usage() {
+	sed -n 's/^#   //p' "$0" >&2
+	exit 2
+}
+
+[ $# -ge 2 ] || usage
+cmd=$1 uid=$2
+shift 2
+case $uid in
+'' | *[!0-9a-f-]*)
+	echo "netfault: pod uid must be lowercase hex and dashes, got '$uid'" >&2
+	exit 2
+	;;
+esac
+
+# With hostPID, /proc lists every process on the node, and each one's cgroup
+# path names its pod: pod<uid> under the cgroupfs driver, with underscores for
+# dashes under the systemd driver (kind uses systemd).
+uid_=$(echo "$uid" | tr - _)
+pid=$(grep -lE "pod($uid|$uid_)" /proc/[0-9]*/cgroup 2>/dev/null | head -n 1 | cut -d/ -f3) || true
+if [ -z "$pid" ]; then
+	echo "netfault: no process of pod $uid on this node" >&2
+	exit 1
+fi
+
+in_pod() { nsenter -t "$pid" -n -- "$@"; }
+
+dev=$(in_pod ip -o route show default | awk '{ print $5; exit }')
+if [ -z "$dev" ]; then
+	echo "netfault: pod $uid has no default route" >&2
+	exit 1
+fi
+
+clear_faults() {
+	if in_pod tc qdisc show dev "$dev" root | grep -q netem; then
+		in_pod tc qdisc del dev "$dev" root
+	fi
+	for hook in INPUT OUTPUT; do
+		while in_pod iptables -C "$hook" -j "$chain" 2>/dev/null; do
+			in_pod iptables -D "$hook" -j "$chain"
+		done
+	done
+	if in_pod iptables -S "$chain" >/dev/null 2>&1; then
+		in_pod iptables -F "$chain"
+		in_pod iptables -X "$chain"
+	fi
+}
+
+case $cmd in
+loss)
+	[ $# -eq 2 ] || usage
+	in_pod tc qdisc replace dev "$dev" root netem loss "$1%" "$2%"
+	;;
+block)
+	[ $# -ge 1 ] || usage
+	in_pod iptables -N "$chain" 2>/dev/null || in_pod iptables -F "$chain"
+	for hook in INPUT OUTPUT; do
+		in_pod iptables -C "$hook" -j "$chain" 2>/dev/null || in_pod iptables -I "$hook" -j "$chain"
+	done
+	for ip in "$@"; do
+		in_pod iptables -A "$chain" -s "$ip" -j DROP
+		in_pod iptables -A "$chain" -d "$ip" -j DROP
+	done
+	;;
+clear)
+	[ $# -eq 0 ] || usage
+	clear_faults
+	;;
+show)
+	[ $# -eq 0 ] || usage
+	in_pod tc qdisc show dev "$dev"
+	in_pod iptables -S
+	;;
+*)
+	usage
+	;;
+esac
