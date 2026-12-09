@@ -168,3 +168,15 @@ func TestWritesLookLikeKubectl(t *testing.T) {
 		t.Errorf("saw %d writes, want at least 6; the test is not exercising every write path", writes)
 	}
 }
+
+// An object with no namespace would otherwise land wherever the client points,
+// which is the target's namespace, where contestants look.
+func TestApplyRefusesObjectsWithNoNamespace(t *testing.T) {
+	o := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "chaos-mesh.org/v1alpha1", "kind": "NetworkChaos", "metadata": map[string]any{"name": "x"},
+	}}
+	err := (&Client{Namespace: "inference"}).Apply(context.Background(), o)
+	if err == nil || !strings.Contains(err.Error(), "no namespace") {
+		t.Fatalf("Apply = %v, want a no-namespace error", err)
+	}
+}

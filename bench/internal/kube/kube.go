@@ -166,9 +166,10 @@ func RefOf(o *unstructured.Unstructured) Ref {
 // Apply server-side-applies an object into its own namespace, or the client's
 // when it names none.
 func (c *Client) Apply(ctx context.Context, o *unstructured.Unstructured) error {
-	o = o.DeepCopy()
 	if o.GetNamespace() == "" {
-		o.SetNamespace(c.Namespace)
+		// Defaulting to the target's namespace would put the object where
+		// contestants look. Scenarios name the namespace on purpose.
+		return fmt.Errorf("apply %s: no namespace", RefOf(o))
 	}
 	res, err := c.resource(o.GetAPIVersion(), o.GetKind(), o.GetNamespace())
 	if err != nil {
