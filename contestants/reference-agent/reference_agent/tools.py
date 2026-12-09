@@ -24,6 +24,9 @@ READ_KINDS = {
     "pods", "deployments", "replicasets", "services", "endpointslices", "configmaps", "secrets",
     "statefulsets", "daemonsets", "jobs", "horizontalpodautoscalers", "networkpolicies", "ingresses",
 }
+# A Kubernetes object name (DNS-1123 subdomain). The model's names go to kubectl
+# as arguments, and one shaped like a flag (--all-namespaces) would override -n.
+OBJECT_NAME = re.compile(r"[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?")
 
 
 def _ts(s: str | None, default: datetime) -> datetime:
@@ -77,6 +80,8 @@ class Tools:
         kind = kind.lower().rstrip("s") + "s"
         if kind not in READ_KINDS:
             return f"error: kind must be one of {sorted(READ_KINDS)}"
+        if name and not OBJECT_NAME.fullmatch(name):
+            return f"error: {name!r} is not a Kubernetes object name"
         args = ["get", kind] + ([name] if name else []) + ["-o", "json"]
         doc = json.loads(self._kubectl(*args))
         items = doc.get("items", [doc])
@@ -150,6 +155,8 @@ class Tools:
         return "\n".join(r for _, r in rows) or "no events in this period"
 
     def tool_get_logs(self, pod: str, previous: bool, since: str | None, until: str | None, grep: str | None, tail: int | None) -> str:
+        if not OBJECT_NAME.fullmatch(pod):
+            return f"error: {pod!r} is not a pod name"
         start, end = _ts(since, self.window_start), _ts(until, self.window_end)
         args = ["logs", pod, "--all-containers", "--timestamps"]
         if previous:

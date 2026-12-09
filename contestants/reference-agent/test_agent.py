@@ -96,6 +96,22 @@ class ToolsTest(unittest.TestCase):
         with self.assertRaises(PermissionError):
             t._kubectl("delete", "pod", "x")
 
+    def test_names_cannot_widen_the_kubectl_scope(self):
+        calls = []
+
+        def run(cmd, **k):
+            calls.append(cmd)
+            return NS(returncode=0, stdout='{"items": []}', stderr="")
+
+        t = Tools(REQ, run=run)
+        for value in ("--all-namespaces", "--namespace=chaos-mesh", "--context=other", "-A", "x --all-namespaces"):
+            t.call("get_resources", {"kind": "pods", "name": value})
+            t.call("get_logs", {"pod": value, "previous": True, "since": None, "until": None, "grep": None, "tail": None})
+        self.assertEqual(calls, [], "a flag-shaped name reached kubectl")
+
+        t.call("get_resources", {"kind": "pods", "name": "inference-api-7d9f.x-1"})
+        self.assertIn("inference-api-7d9f.x-1", calls[-1])
+
     def test_secret_values_are_never_returned(self):
         secret = {"items": [{"metadata": {"name": "s"}, "type": "Opaque", "data": {"password": "aHVudGVyMg=="}}]}
         run = lambda cmd, **k: NS(returncode=0, stdout=json.dumps(secret), stderr="")
