@@ -24,8 +24,9 @@ READ_KINDS = {
     "pods", "deployments", "replicasets", "services", "endpointslices", "configmaps", "secrets",
     "statefulsets", "daemonsets", "jobs", "horizontalpodautoscalers", "networkpolicies", "ingresses",
 }
-# A Kubernetes object name (DNS-1123 subdomain). The model's names go to kubectl
-# as arguments, and one shaped like a flag (--all-namespaces) would override -n.
+# A Kubernetes object name or resource kind (DNS-1123 subdomain). Only these
+# reach kubectl as positional arguments: one shaped like a flag
+# (--all-namespaces) would override -n.
 OBJECT_NAME = re.compile(r"[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?")
 
 
@@ -65,11 +66,15 @@ class Tools:
 
     # ---------- kubectl ----------
 
-    def _kubectl(self, *args: str) -> str:
-        if args[0] not in {"get", "logs"}:
+    def _kubectl(self, verb: str, *names: str, flags: tuple[str, ...] = ()) -> str:
+        """Runs a read verb on named objects. flags come from this module only."""
+        if verb not in {"get", "logs"}:
             raise PermissionError("only read-only kubectl verbs are allowed")
+        for n in names:
+            if not OBJECT_NAME.fullmatch(n):
+                raise ValueError(f"{n!r} is not a Kubernetes name")
         r = self._run(
-            ["kubectl", "--context", self.context, "-n", self.namespace, *args],
+            ["kubectl", "--context", self.context, "-n", self.namespace, verb, *names, *flags],
             capture_output=True, text=True, timeout=60,
         )
         if r.returncode != 0:
@@ -80,10 +85,7 @@ class Tools:
         kind = kind.lower().rstrip("s") + "s"
         if kind not in READ_KINDS:
             return f"error: kind must be one of {sorted(READ_KINDS)}"
-        if name and not OBJECT_NAME.fullmatch(name):
-            return f"error: {name!r} is not a Kubernetes object name"
-        args = ["get", kind] + ([name] if name else []) + ["-o", "json"]
-        doc = json.loads(self._kubectl(*args))
+        doc = json.loads(self._kubectl("get", kind, *([name] if name else []), flags=("-o", "json")))
         items = doc.get("items", [doc])
         return json.dumps([self._summarize(kind, o) for o in items], indent=1, default=str)
 
@@ -143,7 +145,7 @@ class Tools:
 
     def tool_get_events(self, since: str | None) -> str:
         start = _ts(since, self.window_start)
-        doc = json.loads(self._kubectl("get", "events", "-o", "json"))
+        doc = json.loads(self._kubectl("get", "events", flags=("-o", "json")))
         rows = []
         for e in doc.get("items", []):
             t = e.get("lastTimestamp") or e.get("eventTime") or (e.get("metadata") or {}).get("creationTimestamp")
@@ -155,15 +157,13 @@ class Tools:
         return "\n".join(r for _, r in rows) or "no events in this period"
 
     def tool_get_logs(self, pod: str, previous: bool, since: str | None, until: str | None, grep: str | None, tail: int | None) -> str:
-        if not OBJECT_NAME.fullmatch(pod):
-            return f"error: {pod!r} is not a pod name"
         start, end = _ts(since, self.window_start), _ts(until, self.window_end)
-        args = ["logs", pod, "--all-containers", "--timestamps"]
+        flags = ["--all-containers", "--timestamps"]
         if previous:
-            args.append("--previous")
+            flags.append("--previous")
         else:
-            args += ["--since-time", _iso(start)]
-        lines = self._kubectl(*args).splitlines()
+            flags += ["--since-time", _iso(start)]
+        lines = self._kubectl("logs", pod, flags=tuple(flags)).splitlines()
         if not previous:
             lines = [l for l in lines if l[:20] <= _iso(end)]
         if grep:
