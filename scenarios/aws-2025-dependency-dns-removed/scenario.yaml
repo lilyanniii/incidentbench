@@ -36,6 +36,10 @@ inject:
 
 answer:
   category: dns_failure
+  # Deleting the Service removes its DNS record and its endpoints at once, so
+  # "the Service is gone" (service discovery) is as correct as "the name does
+  # not resolve" (DNS).
+  also_accept: [service_discovery]
   components: ["{{ .Roles.dependency.Name }}"]
   mechanism_keywords: [dns, resolve, resolution, "name or service not known", nxdomain]
 

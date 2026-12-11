@@ -37,18 +37,7 @@ func Grade(ctx context.Context, s *scenario.Scenario, d *protocol.Diagnosis, w p
 	if d == nil {
 		return sc
 	}
-	sc.CategoryCorrect = d.RootCause.Category == s.Answer.Category
-	if s.Answer.Category == protocol.NoFault {
-		sc.ComponentCorrect = sc.CategoryCorrect
-	} else {
-		got := normalize(d.RootCause.Component)
-		for _, want := range s.Answer.Components {
-			if got != "" && got == normalize(want) {
-				sc.ComponentCorrect = true
-			}
-		}
-	}
-	sc.Correct = sc.CategoryCorrect && sc.ComponentCorrect
+	sc.Regrade(s.Answer, d.RootCause.Category, d.RootCause.Component)
 
 	text := strings.ToLower(d.RootCause.Description + " " + d.Summary)
 	for _, k := range s.Answer.MechanismKeywords {
@@ -68,6 +57,25 @@ func Grade(ctx context.Context, s *scenario.Scenario, d *protocol.Diagnosis, w p
 		}
 	}
 	return sc
+}
+
+// Regrade sets the pass/fail fields from a diagnosis's category and component.
+// The report calls it on recorded answers, so a corrected answer key applies
+// to past runs too.
+func (sc *Score) Regrade(a scenario.Answer, category, component string) {
+	sc.CategoryCorrect = a.Accepts(category)
+	sc.ComponentCorrect = false
+	if a.Category == protocol.NoFault {
+		sc.ComponentCorrect = sc.CategoryCorrect
+	} else {
+		got := normalize(component)
+		for _, want := range a.Components {
+			if got != "" && got == normalize(want) {
+				sc.ComponentCorrect = true
+			}
+		}
+	}
+	sc.Correct = sc.CategoryCorrect && sc.ComponentCorrect
 }
 
 // normalize lets "Deployment/feature-store", "bench-target/feature-store" and

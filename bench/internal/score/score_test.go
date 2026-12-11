@@ -13,6 +13,11 @@ func sc(cat string, comps ...string) *scenario.Scenario {
 	return &scenario.Scenario{Answer: scenario.Answer{Category: cat, Components: comps, MechanismKeywords: []string{"dns"}}}
 }
 
+func alsoAccept(s *scenario.Scenario, cats ...string) *scenario.Scenario {
+	s.Answer.AlsoAccept = cats
+	return s
+}
+
 func diag(cat, comp string) *protocol.Diagnosis {
 	return &protocol.Diagnosis{RootCause: protocol.RootCause{Category: cat, Component: comp, Description: "The DNS record is gone"}}
 }
@@ -30,6 +35,8 @@ func TestGrade(t *testing.T) {
 		{"wrong component", sc("dns_failure", "feature-store"), diag("dns_failure", "inference-api"), false, true},
 		{"wrong category", sc("dns_failure", "feature-store"), diag("service_discovery", "feature-store"), false, false},
 		{"substring is not a match", sc("dns_failure", "feature-store"), diag("dns_failure", "feature-store-db"), false, true},
+		{"also accepted category", alsoAccept(sc("dns_failure", "feature-store"), "service_discovery"), diag("service_discovery", "feature-store"), true, true},
+		{"also accepted category, wrong component", alsoAccept(sc("dns_failure", "feature-store"), "service_discovery"), diag("service_discovery", "inference-api"), false, true},
 		{"no_fault ignores component", sc("no_fault"), diag("no_fault", ""), true, true},
 		{"false positive", sc("no_fault"), diag("config_change", "x"), false, false},
 	}

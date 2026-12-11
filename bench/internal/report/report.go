@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 
@@ -20,6 +21,14 @@ func Write(w io.Writer, meta *record.Meta, recs []record.Record, scenarios []*sc
 	byID := map[string]*scenario.Scenario{}
 	for _, s := range scenarios {
 		byID[s.ID] = s
+	}
+	// Grade pass/fail against the scenarios' current answer keys, so a
+	// corrected key applies to runs recorded before the correction.
+	recs = slices.Clone(recs)
+	for i, r := range recs {
+		if sc := byID[r.Scenario]; sc != nil && r.Status == record.StatusOK {
+			recs[i].Score.Regrade(sc.Answer, r.GotCategory, r.GotComponent)
+		}
 	}
 	var contestants, scens []string
 	seenC, seenS := map[string]bool{}, map[string]bool{}
@@ -119,7 +128,7 @@ func Write(w io.Writer, meta *record.Meta, recs []record.Record, scenarios []*sc
 			if sc.Answer.Category == protocol.NoFault {
 				inc = "control (no fault)"
 			}
-			expected = "`" + sc.Answer.Category + "`"
+			expected = "`" + strings.Join(append([]string{sc.Answer.Category}, sc.Answer.AlsoAccept...), "` or `") + "`"
 		}
 		fmt.Fprintf(w, "| `%s` | %s | %s |", s, inc, expected)
 		for _, c := range contestants {

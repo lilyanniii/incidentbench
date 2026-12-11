@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"text/template"
@@ -67,11 +68,20 @@ type Timing struct {
 // Answer is the ground truth the scorer compares against.
 type Answer struct {
 	Category string `json:"category"`
+	// Other categories that also describe the fault correctly, for faults
+	// where two labels fit equally well (a deleted Service is both a DNS
+	// failure and a service discovery failure).
+	AlsoAccept []string `json:"also_accept,omitempty"`
 	// Components that count as the right culprit (any one matches).
 	Components []string `json:"components,omitempty"`
 	// Words that show the contestant understood the mechanism. Reported, not
 	// part of pass/fail.
 	MechanismKeywords []string `json:"mechanism_keywords,omitempty"`
+}
+
+// Accepts reports whether category is a correct root-cause category.
+func (a Answer) Accepts(category string) bool {
+	return category == a.Category || slices.Contains(a.AlsoAccept, category)
 }
 
 // Check is evidence the scenario must leave, evaluated by `incidentbench
@@ -244,14 +254,21 @@ func (s *Scenario) validate(cats []protocol.Category) error {
 	if s.Trigger.Alertname == "" || s.Trigger.Summary == "" {
 		return fmt.Errorf("trigger.alertname and trigger.summary are required")
 	}
-	known := false
-	for _, c := range cats {
-		if c.ID == s.Answer.Category {
-			known = true
-		}
+	known := func(id string) bool {
+		return slices.ContainsFunc(cats, func(c protocol.Category) bool { return c.ID == id })
 	}
-	if !known {
+	if !known(s.Answer.Category) {
 		return fmt.Errorf("answer.category %q is not in the category list", s.Answer.Category)
+	}
+	for _, c := range s.Answer.AlsoAccept {
+		switch {
+		case !known(c):
+			return fmt.Errorf("answer.also_accept %q is not in the category list", c)
+		case c == s.Answer.Category:
+			return fmt.Errorf("answer.also_accept repeats answer.category %q", c)
+		case c == protocol.NoFault || s.Answer.Category == protocol.NoFault:
+			return fmt.Errorf("answer.also_accept cannot mix %s with a fault category", protocol.NoFault)
+		}
 	}
 	if s.Answer.Category != protocol.NoFault && len(s.Answer.Components) == 0 {
 		return fmt.Errorf("answer.components is required unless the category is %s", protocol.NoFault)

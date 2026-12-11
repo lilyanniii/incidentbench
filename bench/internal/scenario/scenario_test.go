@@ -82,12 +82,17 @@ func TestTemplatesUseTargetNames(t *testing.T) {
 // small target that has a network agent.
 func fixture(t *testing.T, inject, namespace, checks string) error {
 	t.Helper()
+	return fixtureWithAnswer(t, inject, namespace, checks, "{category: network_partition, components: [x]}")
+}
+
+func fixtureWithAnswer(t *testing.T, inject, namespace, checks, answer string) error {
+	t.Helper()
 	dir := filepath.Join(t.TempDir(), "s")
 	write(t, filepath.Join(dir, "scenario.yaml"), `id: s
 incident: {company: X, references: ["https://example.com"]}
 trigger: {alertname: A, summary: s}
 inject: `+inject+`
-answer: {category: network_partition, components: [x]}
+answer: `+answer+`
 checks:
 `+checks)
 	write(t, filepath.Join(dir, "m.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: m\n  namespace: "+namespace+"\n")
@@ -100,7 +105,7 @@ checks:
 		},
 		Signals: map[string]string{"error_ratio": "sum(errors)"},
 	}
-	cats := []protocol.Category{{ID: "network_partition"}, {ID: protocol.NoFault}}
+	cats := []protocol.Category{{ID: "network_partition"}, {ID: "network_degradation"}, {ID: protocol.NoFault}}
 	_, err := scenario.Load(dir, tgt, cats)
 	return err
 }
@@ -207,5 +212,19 @@ func write(t *testing.T, path, content string) {
 	}
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAlsoAcceptIsValidated(t *testing.T) {
+	for _, c := range []struct{ name, answer, wantErr string }{
+		{"another fault category", "{category: network_partition, also_accept: [network_degradation], components: [x]}", ""},
+		{"unknown category", "{category: network_partition, also_accept: [nope], components: [x]}", `also_accept "nope"`},
+		{"repeats the category", "{category: network_partition, also_accept: [network_partition], components: [x]}", "repeats"},
+		{"no_fault on a fault", "{category: network_partition, also_accept: [no_fault], components: [x]}", "cannot mix"},
+		{"a fault on no_fault", "{category: no_fault, also_accept: [network_partition]}", "cannot mix"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			wantErr(t, fixtureWithAnswer(t, applyM, "inference", okCheck, c.answer), c.wantErr)
+		})
 	}
 }

@@ -54,6 +54,7 @@ cleanup: []                              # optional, runs after the automatic re
 
 answer:
   category: dns_failure                  # from protocol/categories.yaml
+  also_accept: [service_discovery]       # optional: other categories that fit the fault equally well
   components: ["{{ .Roles.dependency.Name }}"]   # any one counts as correct
   mechanism_keywords: [dns, resolve]     # reported, not scored
 

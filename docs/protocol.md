@@ -114,7 +114,7 @@ listed separately.
 
 | Field | Used for |
 |---|---|
-| `root_cause.category` | Must equal the scenario's category. |
+| `root_cause.category` | Must equal the scenario's category, or one of the categories it also accepts when two describe the fault equally well. |
 | `root_cause.component` | Must match one of the scenario's accepted components, case-insensitive. A `kind/` or `namespace/` prefix is ignored, so `Service/feature-store` matches `feature-store`. Not checked for `no_fault`. |
 | `root_cause.description`, `summary` | Searched for the scenario's mechanism keywords (e.g. "regex"). Reported, not part of pass/fail. |
 | `evidence[].query` (type `metric`) | Re-run against Prometheus over the window. The leaderboard shows how many of your cited queries actually return data. |
