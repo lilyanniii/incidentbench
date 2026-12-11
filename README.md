@@ -309,6 +309,9 @@ To benchmark against your own workload instead of the bundled one, see
 - More incident mechanisms: retry storms (AWS, 2021-12-07), a memory leak
   that ends in OOMKills, a bad rollout caught by a canary, and a noisy
   neighbour on a shared node.
+- Faults introduced by code changes, such as a merged change that breaks
+  request handling or corrupts data, so an agent has to read the code as
+  well as the cluster.
 - Variants of each mechanism at several severities, to measure sensitivity
   as well as accuracy.
 - A published leaderboard with per-scenario results, and adapters for
