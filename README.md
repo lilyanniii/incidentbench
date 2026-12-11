@@ -315,6 +315,9 @@ To benchmark against your own workload instead of the bundled one, see
   open-source agents such as HolmesGPT.
 - An optional LLM-graded score for remediation quality, reported next to the
   mechanical score and never in place of it.
+- Official leaderboard runs on a cloud machine with fixed CPU and a known
+  network, so a laptop's power profile or home router cannot add errors to
+  the target's baseline. Running locally stays supported.
 
 ## License
 

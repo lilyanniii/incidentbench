@@ -40,6 +40,11 @@ cluster-up: ## Create the single-node kind cluster (idempotent)
 	@kind get clusters 2>/dev/null | grep -qx $(CLUSTER) \
 		&& echo "cluster $(CLUSTER) already exists" \
 		|| kind create cluster --name $(CLUSTER) --config cluster/kind-config.yaml --wait 120s
+	@# Pods inherit the node's DNS search domains, and the node copies the host's.
+	@# A home router's domain sends every in-cluster lookup upstream first, and
+	@# the router's occasional 5 s stall shows up as target errors and latency.
+	@docker exec $(CLUSTER)-control-plane sh -c \
+		'grep -v "^search " /etc/resolv.conf > /tmp/resolv.conf && cat /tmp/resolv.conf > /etc/resolv.conf'
 
 cluster-down: ## Delete the kind cluster
 	kind delete cluster --name $(CLUSTER)
