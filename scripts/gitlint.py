@@ -35,7 +35,7 @@ BRANCH_RE = re.compile(rf"^(?:{'|'.join(TYPES)})/[a-z0-9]+(?:-[a-z0-9]+)*$")
 EXEMPT_BRANCHES = {"main", "master", "milestone-2"}
 TRUNKS = ("main", "master")
 # The last commit made before this rule. It and its ancestors are not checked.
-BASELINE = "3435de00e2c9d400cc2d7d46aa1ee5842d41dcd5"
+BASELINE = "9cabcad1bc0282d69ad889b047ed44339cb068ad"
 # Autosquash prefixes. A local commit may carry one; a pushed commit may not.
 AUTOSQUASH = ("fixup! ", "squash! ", "amend! ")
 
