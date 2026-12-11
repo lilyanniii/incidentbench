@@ -69,6 +69,21 @@ This path takes about 15 minutes and needs no API key.
 `make scenarios` lists every scenario. A run of all 14 takes 2 to 2.5 hours,
 mostly spent waiting for a healthy baseline and for symptoms to develop.
 
+## Results
+
+The v1 leaderboard, one run of each scenario on 2026-12-11:
+
+| Contestant | Correct | Median time |
+|---|---|---|
+| Claude Code (Opus 5.5, read-only tools) | 14/14 | 28 s |
+| rules-baseline (no LLM) | 9/14 | under 1 s |
+
+Every point of the gap comes from incidents that a fixed rule cannot tell
+apart: a selector mismatch and packet loss that log the same timeouts as a
+partition, and a regex that burns CPU without an error line.
+[docs/results.md](docs/results.md) has every scenario, every miss and the
+caveats.
+
 ## Benchmark your own agent
 
 ### 1. Write the agent
@@ -314,8 +329,8 @@ To benchmark against your own workload instead of the bundled one, see
   well as the cluster.
 - Variants of each mechanism at several severities, to measure sensitivity
   as well as accuracy.
-- A published leaderboard with per-scenario results, and adapters for
-  open-source agents such as HolmesGPT.
+- Leaderboard runs with 3 runs per scenario, and adapters for open-source
+  agents such as HolmesGPT.
 - An optional LLM-graded score for remediation quality, reported next to the
   mechanical score and never in place of it.
 - Official leaderboard runs on a cloud machine with fixed CPU and a known
